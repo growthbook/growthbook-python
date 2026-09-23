@@ -799,6 +799,12 @@ class Options:
     # sticky_bucket_cache_size. Non-positive values disable caching.
     sticky_bucket_cache_ttl: float = 0
     sticky_bucket_cache_size: int = 1000
+    # Seconds between background feature refreshes. None keeps the historical
+    # behavior: polling only when refresh_strategy is STALE_WHILE_REVALIDATE,
+    # at a fixed 60s. Set it and polling runs at exactly this interval,
+    # bypassing the cache — and it runs alongside SSE rather than instead of
+    # it, so a stream blocked by a proxy still leaves the app refreshing.
+    polling_interval: Optional[float] = None
 
 
 @dataclass
@@ -900,6 +906,36 @@ def build_remote_eval_payload(
         "forcedVariations": forced_variations or {},
         "url": url or "",
     }
+
+
+MAX_POLLING_INTERVAL_SECONDS = 60 * 60 * 24  # a day; longer is a unit mix-up
+
+
+def validate_polling_interval(interval: Optional[float]) -> Optional[float]:
+    """Return the interval to poll at, or None to leave polling off.
+
+    Out-of-range values are rejected with a warning rather than clamped: a
+    negative interval is a typo, and silently reinterpreting it as "poll as
+    fast as possible" is how a config slip turns into a request flood
+    (`Event.wait()` and `asyncio.sleep()` both return immediately on a negative
+    delay). Reporting it and leaving polling off is the safer failure."""
+    if interval is None:
+        return None
+    if not isinstance(interval, (int, float)) or isinstance(interval, bool):
+        logger.warning("Ignoring non-numeric polling_interval: %r", interval)
+        return None
+    if interval <= 0:
+        logger.warning("Ignoring non-positive polling_interval: %r", interval)
+        return None
+    if interval > MAX_POLLING_INTERVAL_SECONDS:
+        logger.warning(
+            "Ignoring polling_interval of %r seconds: longer than the %d second maximum "
+            "(the value is in seconds, not milliseconds)",
+            interval,
+            MAX_POLLING_INTERVAL_SECONDS,
+        )
+        return None
+    return float(interval)
 
 
 def is_cloud_host(api_host: Optional[str]) -> bool:

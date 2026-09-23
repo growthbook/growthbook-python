@@ -1780,3 +1780,77 @@ async def test_reduce_payload_keeps_zero_coverage():
             assert reduced["features"][key]["rules"] == [{"force": True, "coverage": 0, "hashVersion": 1}]
     finally:
         await client.close()
+
+
+# --- Polling interval -------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_polling_interval_bypasses_the_cache():
+    """Without the bypass the loop re-reads the cached payload, so any interval
+    shorter than cache_ttl issues no requests at all."""
+    EnhancedFeatureRepository._instances = {}
+    repo = EnhancedFeatureRepository("https://test.growthbook.io", "k", cache_ttl=60)
+    calls = []
+
+    async def fake_fetch(api_host, client_key):
+        calls.append(1)
+        return {"features": {"f": {"defaultValue": 1}}, "savedGroups": {}}
+
+    with patch.object(repo, "_fetch_and_decode_async", side_effect=fake_fetch):
+        await repo._start_http_refresh(interval=0.02, bypass_cache=True)
+        await asyncio.sleep(0.3)
+        await repo.stop_refresh()
+
+    assert len(calls) > 5, f"expected repeated polls, got {len(calls)}"
+
+
+@pytest.mark.asyncio
+async def test_polling_without_bypass_is_capped_by_the_cache():
+    # Pins the reason the bypass exists; this is the pre-existing behavior.
+    EnhancedFeatureRepository._instances = {}
+    repo = EnhancedFeatureRepository("https://test.growthbook.io", "k2", cache_ttl=60)
+    calls = []
+
+    async def fake_fetch(api_host, client_key):
+        calls.append(1)
+        return {"features": {}, "savedGroups": {}}
+
+    with patch.object(repo, "_fetch_and_decode_async", side_effect=fake_fetch):
+        await repo._start_http_refresh(interval=0.02)
+        await asyncio.sleep(0.3)
+        await repo.stop_refresh()
+
+    assert len(calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_polling_runs_alongside_sse():
+    """Polling is orthogonal to the strategy: a stream blocked by a proxy is
+    exactly when the app still needs refreshes."""
+    EnhancedFeatureRepository._instances = {}
+    repo = EnhancedFeatureRepository("https://test.growthbook.io", "k3")
+
+    with patch.object(repo, "_start_sse_refresh", new_callable=AsyncMock) as sse, \
+         patch.object(repo, "_start_http_refresh", new_callable=AsyncMock) as http:
+        await repo.start_feature_refresh(
+            FeatureRefreshStrategy.SERVER_SENT_EVENTS, polling_interval=30
+        )
+
+    sse.assert_awaited_once()
+    http.assert_awaited_once_with(30, bypass_cache=True)
+
+
+def test_polling_interval_validation():
+    from growthbook.common_types import validate_polling_interval as v
+
+    assert v(None) is None
+    assert v(30) == 30.0
+    assert v(0.5) == 0.5
+    # Out of range is rejected, not clamped: Event.wait()/asyncio.sleep()
+    # return immediately on a negative delay, so clamping a typo to "as fast as
+    # possible" would turn it into a request flood.
+    assert v(-5) is None
+    assert v(0) is None
+    assert v(60 * 60 * 48) is None
+    assert v("30") is None
+    assert v(True) is None

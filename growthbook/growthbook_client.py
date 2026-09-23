@@ -51,6 +51,7 @@ from .common_types import (
     TrackingDedupeKey,
     tracking_dedupe_key,
     tracking_user_context,
+    validate_polling_interval,
     validate_remote_eval_options,
 )
 
@@ -512,8 +513,15 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
             # Start a task that owns the SSE lifecycle and cleanup.
             self._refresh_task = asyncio.create_task(_maintain_sse_connection())
 
-    async def _start_http_refresh(self, interval: int = 60) -> None:
-        """Enhanced HTTP polling with backoff"""
+    async def _start_http_refresh(
+        self, interval: float = 60, bypass_cache: bool = False
+    ) -> None:
+        """Enhanced HTTP polling with backoff.
+
+        `bypass_cache` makes the configured interval the interval actually
+        used. Without it the loop goes through the feature cache, so any
+        interval shorter than `cache_ttl` issues no request at all — it just
+        re-reads the cached payload and sleeps again."""
         if self._refresh_task:
             return
 
@@ -527,7 +535,8 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                                     api_host=self._api_host,
                                     client_key=self._client_key,
                                     decryption_key=self._decryption_key,
-                                    ttl=self._cache_ttl
+                                    ttl=self._cache_ttl,
+                                    force_refresh=bypass_cache,
                                 )
                                 if response is not None:
                                     await self._handle_feature_update(response)
@@ -557,12 +566,27 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
 
         self._refresh_task = asyncio.create_task(refresh_loop())
 
-    async def start_feature_refresh(self, strategy: FeatureRefreshStrategy, callback: Optional[Callable[..., Any]] = None) -> None:
-        """Initialize feature refresh based on strategy"""
+    async def start_feature_refresh(
+        self,
+        strategy: FeatureRefreshStrategy,
+        callback: Optional[Callable[..., Any]] = None,
+        polling_interval: Optional[float] = None,
+    ) -> None:
+        """Initialize feature refresh based on strategy.
+
+        `polling_interval` is orthogonal to the strategy rather than another
+        strategy value: with SSE it runs alongside the stream, which is the
+        point — a stream blocked by a proxy is exactly when an app still needs
+        refreshes, and the streaming path cannot tell the difference between
+        "no events yet" and "never connected"."""
         self._refresh_callback = callback
-        
+
         if strategy == FeatureRefreshStrategy.SERVER_SENT_EVENTS:
             await self._start_sse_refresh()
+            if polling_interval is not None:
+                await self._start_http_refresh(polling_interval, bypass_cache=True)
+        elif polling_interval is not None:
+            await self._start_http_refresh(polling_interval, bypass_cache=True)
         else:
             await self._start_http_refresh()
 
@@ -1134,6 +1158,12 @@ class GrowthBookClient:
                 # Only SSE is meaningful in remote-eval mode (the validation
                 # guard already rejects STALE_WHILE_REVALIDATE). None means
                 # "no background refresh; rely on cache TTL".
+                if self.options.polling_interval is not None:
+                    logger.warning(
+                        "polling_interval is ignored in remote-eval mode: payloads are "
+                        "per-user, so there is no global payload to poll for. SSE "
+                        "invalidation flushes the per-user cache instead."
+                    )
                 if self.options.refresh_strategy == FeatureRefreshStrategy.SERVER_SENT_EVENTS:
                     await self._features_repository.start_feature_refresh(
                         self.options.refresh_strategy,
@@ -1160,7 +1190,10 @@ class GrowthBookClient:
 
             # Start feature refresh
             refresh_strategy = self.options.refresh_strategy or FeatureRefreshStrategy.STALE_WHILE_REVALIDATE
-            await self._features_repository.start_feature_refresh(refresh_strategy)
+            await self._features_repository.start_feature_refresh(
+                refresh_strategy,
+                polling_interval=validate_polling_interval(self.options.polling_interval),
+            )
             return True
 
         except Exception as e:

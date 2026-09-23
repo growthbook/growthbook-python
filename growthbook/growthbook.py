@@ -101,7 +101,7 @@ def backoff_delay(base: float, attempt: int, cap: float = MAX_REFRESH_BACKOFF_SE
     retrying the same host spread out instead of re-colliding on the next tick.
     """
     delay = min(base * (2 ** max(attempt - 1, 0)), cap)
-    return delay * (1 + random.random())
+    return float(delay * (1 + random.random()))
 
 
 class AbstractFeatureCache(ABC):

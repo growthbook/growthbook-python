@@ -289,6 +289,42 @@ client = GrowthBookClient(
 )
 ```
 
+### Polling
+
+`polling_interval` (seconds) makes the async client refresh features on a fixed
+schedule:
+
+```python
+client = GrowthBookClient(Options(
+    api_host="https://cdn.growthbook.io",
+    client_key="sdk-abc123",
+    polling_interval=60,
+))
+```
+
+Two things worth knowing:
+
+**It runs alongside SSE, not instead of it.** Combine it with
+`refresh_strategy=SERVER_SENT_EVENTS` and you get both. That is the point: a
+stream blocked by a proxy or firewall looks exactly like a stream with no events
+yet, so polling is what keeps such an app refreshing.
+
+**The configured interval is the interval used.** Polling bypasses the feature
+cache. Without `polling_interval` set, the built-in refresh goes through the
+cache, so an interval shorter than `cache_ttl` issues no requests at all.
+
+Out-of-range values (non-positive, non-numeric, or longer than a day) are
+rejected with a warning and polling stays off, rather than being clamped — a
+negative interval is a typo, and reinterpreting it as "as fast as possible"
+turns a config slip into a request flood.
+
+Remote-eval mode ignores it: payloads there are per-user, so there is no global
+payload to poll for.
+
+For the sync `GrowthBook` class the equivalent is
+`stale_while_revalidate=True` with `stale_ttl` as the interval; it already
+fetches directly rather than through the cache.
+
 ### Concurrency and Thread Safety
 
 The async client is designed to be thread-safe and handle concurrent requests efficiently. You can safely use a single client instance across multiple coroutines. For web applications, you can create a single client instance at startup and share it across requests. Here's an example:
