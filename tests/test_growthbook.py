@@ -2013,9 +2013,9 @@ def test_stale_while_revalidate_starts_background_task(mocker):
     
     try:
         # Should have started background refresh task
-        assert feature_repo._refresh_thread is not None
-        assert feature_repo._refresh_thread.is_alive()
-        
+        poller = feature_repo._refresh_threads[("https://cdn.growthbook.io", "test-key")]
+        assert poller.is_alive()
+
         # Initial evaluation should work
         assert gb.get_feature_value('test_feature', 'default') == "fresh"
         assert call_count == 1  # Initial load
@@ -2048,7 +2048,7 @@ def test_stale_while_revalidate_disabled_fallback(mocker):
     
     try:
         # Should NOT have started background refresh task
-        assert feature_repo._refresh_thread is None
+        assert feature_repo._refresh_threads == {}
         
         # Initial evaluation
         assert gb.get_feature_value('test_feature', 'default') == "normal"
@@ -2085,17 +2085,59 @@ def test_stale_while_revalidate_cleanup(mocker):
     
     try:
         # Should have started background refresh task
-        assert feature_repo._refresh_thread is not None
-        assert feature_repo._refresh_thread.is_alive()
-        
+        poller_key = ("https://cdn.growthbook.io", "test-key")
+        assert feature_repo._refresh_threads[poller_key].is_alive()
+
         # Destroy should clean up the background task
         gb.destroy()
-        
+
         # Background task should be stopped
-        assert feature_repo._refresh_thread is None or not feature_repo._refresh_thread.is_alive()
-        
+        assert poller_key not in feature_repo._refresh_threads
+
     finally:
         # Ensure cleanup even if test fails
-        if feature_repo._refresh_thread:
-            feature_repo.stop_background_refresh()
+        feature_repo.stop_background_refresh()
         feature_repo.clear_cache()
+
+
+# --- Background refresh pollers ---------------------------------------------
+
+def test_each_client_key_gets_its_own_poller():
+    # A single shared thread meant the second SDK connection in a process got
+    # no refreshes at all: the call returned early because *a* thread was
+    # already running, whatever key it was polling for.
+    try:
+        feature_repo.start_background_refresh("https://cdn.growthbook.io", "key-a", "", 600, 300)
+        feature_repo.start_background_refresh("https://cdn.growthbook.io", "key-b", "", 600, 300)
+
+        threads = feature_repo._refresh_threads
+        assert set(threads) == {
+            ("https://cdn.growthbook.io", "key-a"),
+            ("https://cdn.growthbook.io", "key-b"),
+        }
+        assert threads[("https://cdn.growthbook.io", "key-a")] is not threads[
+            ("https://cdn.growthbook.io", "key-b")
+        ]
+        assert all(t.is_alive() for t in threads.values())
+
+        # Same key twice is still one poller.
+        feature_repo.start_background_refresh("https://cdn.growthbook.io", "key-a", "", 600, 300)
+        assert len(feature_repo._refresh_threads) == 2
+    finally:
+        feature_repo.stop_background_refresh()
+
+
+def test_stopping_one_poller_leaves_the_others_running():
+    try:
+        feature_repo.start_background_refresh("https://cdn.growthbook.io", "key-a", "", 600, 300)
+        feature_repo.start_background_refresh("https://cdn.growthbook.io", "key-b", "", 600, 300)
+
+        feature_repo.stop_background_refresh("https://cdn.growthbook.io", "key-a")
+
+        assert set(feature_repo._refresh_threads) == {("https://cdn.growthbook.io", "key-b")}
+        assert feature_repo._refresh_threads[("https://cdn.growthbook.io", "key-b")].is_alive()
+    finally:
+        feature_repo.stop_background_refresh()
+
+    # No arguments stops everything.
+    assert feature_repo._refresh_threads == {}
