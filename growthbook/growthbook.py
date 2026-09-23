@@ -6,6 +6,7 @@ More info at https://www.growthbook.io
 """
 import atexit
 import json
+import random
 import threading
 import logging
 import warnings
@@ -85,6 +86,23 @@ def decrypt(encrypted_str: str, key_str: str) -> str:
     bytestring = unpadder.update(decrypted) + unpadder.finalize()
 
     return bytestring.decode("utf-8")
+
+# Ceiling for background-refresh backoff. Matches the reference SDK: long
+# enough that a dead CDN stops costing traffic, short enough that recovery is
+# noticed within a few minutes.
+MAX_REFRESH_BACKOFF_SECONDS = 300
+
+
+def backoff_delay(base: float, attempt: int, cap: float = MAX_REFRESH_BACKOFF_SECONDS) -> float:
+    """Exponential backoff with proportional jitter.
+
+    `attempt` is the number of consecutive failures so far (1 for the first).
+    Jitter is proportional rather than a flat window so that many clients
+    retrying the same host spread out instead of re-colliding on the next tick.
+    """
+    delay = min(base * (2 ** max(attempt - 1, 0)), cap)
+    return delay * (1 + random.random())
+
 
 class AbstractFeatureCache(ABC):
     @abstractmethod
@@ -846,23 +864,33 @@ class FeatureRepository(object):
         stop_event: threading.Event,
     ) -> None:
         """Worker method for periodic background refresh"""
+        failures = 0
         while not stop_event.is_set():
             try:
-                # Wait for the refresh interval or stop event
-                if stop_event.wait(refresh_interval):
+                # Wait for the refresh interval or stop event. After a failure
+                # wait out the backoff instead, so an unreachable CDN isn't
+                # hammered at the configured interval indefinitely.
+                delay = refresh_interval if not failures else backoff_delay(refresh_interval, failures)
+                if stop_event.wait(delay):
                     break  # Stop event was set
-                
+
                 logger.debug("Background refresh for Features - started")
                 res = self._fetch_features(api_host, client_key, decryption_key)
                 if res is not None:
+                    failures = 0
                     cache_key = api_host + "::" + client_key
                     self.cache.set(cache_key, res, ttl)
                     logger.debug("Background refresh completed")
                     # Notify callbacks about fresh features
                     self._notify_feature_update_callbacks(res)
                 else:
-                    logger.warning("Background refresh failed")
+                    # _fetch_features swallows HTTP/parse errors and returns
+                    # None, so this is the ordinary failure path, not just the
+                    # exceptional one below.
+                    failures += 1
+                    logger.warning("Background refresh failed (attempt %d)", failures)
             except Exception as e:
+                failures += 1
                 logger.warning(f"Background refresh error: {e}")
     
     def stop_background_refresh(

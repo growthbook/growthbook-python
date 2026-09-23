@@ -2141,3 +2141,66 @@ def test_stopping_one_poller_leaves_the_others_running():
 
     # No arguments stops everything.
     assert feature_repo._refresh_threads == {}
+
+
+def test_background_refresh_backs_off_after_failures(mocker):
+    # Without backoff an unreachable CDN is retried at the configured interval
+    # forever. Waits are asserted on the stop event, which is what the worker
+    # sleeps on.
+    waits = []
+
+    class RecordingEvent:
+        def is_set(self):
+            return len(waits) >= 4  # stop after four cycles
+
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            return False
+
+    mocker.patch.object(feature_repo, "_fetch_features", return_value=None)
+    feature_repo._background_refresh_worker(
+        "https://cdn.growthbook.io", "k", "", 600, 10, RecordingEvent()
+    )
+
+    # First wait is the plain interval; later ones grow and carry jitter.
+    assert waits[0] == 10
+    assert 10 <= waits[1] <= 20      # base 10, attempt 1 -> 10 * (1..2)
+    assert 20 <= waits[2] <= 40      # attempt 2 -> 20 * (1..2)
+    assert waits[1] < waits[3]
+
+
+def test_background_refresh_backoff_is_capped_and_resets():
+    from growthbook.growthbook import backoff_delay, MAX_REFRESH_BACKOFF_SECONDS
+
+    # Proportional jitter keeps the delay within [cap, 2*cap] at the ceiling.
+    for attempt in range(1, 40):
+        assert backoff_delay(60, attempt) <= MAX_REFRESH_BACKOFF_SECONDS * 2
+    assert backoff_delay(60, 30) >= MAX_REFRESH_BACKOFF_SECONDS
+
+    # A successful refresh clears the failure count, so the next wait is the
+    # plain interval again.
+    waits = []
+
+    class Event:
+        def __init__(self):
+            self.results = iter([False, False, False, True])
+
+        def is_set(self):
+            return False
+
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            return next(self.results)
+
+    responses = iter([None, {"features": {}}, None])
+    feature_repo._fetch_features = lambda *a, **k: next(responses)  # type: ignore[assignment]
+    try:
+        feature_repo._background_refresh_worker(
+            "https://cdn.growthbook.io", "k", "", 600, 10, Event()
+        )
+    finally:
+        del feature_repo._fetch_features
+
+    assert waits[0] == 10          # first cycle: plain interval
+    assert waits[1] > 10           # after the failure: backed off
+    assert waits[2] == 10          # after the success: reset
