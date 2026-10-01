@@ -1392,6 +1392,44 @@ class GrowthBook(object):
         except Exception as e:
             logger.warning(f"Error clearing internal state: {e}")
 
+    def set_tracking_callback(self, callback: Optional[TrackingCallback]) -> None:
+        """Install (or replace) the experiment tracking callback at runtime.
+
+        Takes effect on the next evaluation: the evaluation context is rebuilt
+        per call, so no re-initialization is needed. Pass None to detach.
+
+        Deliberately does NOT flush the deferred tracking buffer, unlike the TS
+        SDK's `setTrackingCallback`. There the buffer exists *because* no sink
+        was installed, so flushing is the only way those calls are ever
+        delivered. Here it serves a different purpose — `defer_tracking=True`
+        buffers exposures for hand-off to a client SDK via
+        `get_deferred_tracking_calls()` — so draining it into a callback would
+        either double-report (the buffer records independently of the callback,
+        so an exposure that happened while a sink was attached is in both) or
+        break that hand-off. Nothing is lost by not flushing: buffered calls
+        stay retrievable through `get_deferred_tracking_calls()`, and
+        evaluations after this call reach the new callback normally."""
+        self._trackingCallback = callback
+
+    def get_tracking_callback(self) -> Optional[TrackingCallback]:
+        """The current tracking callback, or None.
+
+        Exposed so a consumer can wrap rather than replace — reading the
+        existing sink and chaining to it is what GrowthBookTrackingPlugin
+        does."""
+        return self._trackingCallback
+
+    def set_feature_usage_callback(
+        self, callback: Optional[FeatureUsageCallback]
+    ) -> None:
+        """Install (or replace) the feature usage callback at runtime.
+        Takes effect on the next evaluation. Pass None to detach."""
+        self._featureUsageCallback = callback
+
+    def get_feature_usage_callback(self) -> Optional[FeatureUsageCallback]:
+        """The current feature usage callback, or None."""
+        return self._featureUsageCallback
+
     def set_event_logger(self, fn: EventLogger) -> None:
         """Register a callable that will be invoked by log_event.
 

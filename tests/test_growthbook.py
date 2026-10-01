@@ -2099,3 +2099,108 @@ def test_stale_while_revalidate_cleanup(mocker):
         if feature_repo._refresh_thread:
             feature_repo.stop_background_refresh()
         feature_repo.clear_cache()
+
+
+# --- Runtime callback setters ------------------------------------------------
+
+def test_tracking_callback_can_be_set_after_construction():
+    # The evaluation context is rebuilt per call, so a callback installed later
+    # is picked up without re-initializing the instance.
+    calls = []
+    gb = GrowthBook(attributes={"id": "1"})
+    exp = Experiment(key="late-sink", variations=[0, 1])
+
+    gb.run(exp)
+    assert calls == []  # no sink yet
+
+    gb.set_tracking_callback(
+        lambda experiment, result, user_context: calls.append(experiment.key)
+    )
+    gb.run(Experiment(key="late-sink-2", variations=[0, 1]))
+    assert calls == ["late-sink-2"]
+
+    # Detaching stops delivery again.
+    gb.set_tracking_callback(None)
+    assert gb.get_tracking_callback() is None
+    gb.run(Experiment(key="late-sink-3", variations=[0, 1]))
+    assert calls == ["late-sink-2"]
+
+    gb.destroy()
+
+
+def test_tracking_callback_getter_supports_wrapping():
+    # Reading the existing sink and chaining to it is what the tracking plugin
+    # does; without a getter it would have to reach into private state.
+    order = []
+    gb = GrowthBook(
+        attributes={"id": "1"},
+        on_experiment_viewed=lambda experiment, result, user_context: order.append("user"),
+    )
+
+    original = gb.get_tracking_callback()
+    assert original is not None
+
+    def wrapper(experiment, result, user_context):
+        order.append("plugin")
+        original(experiment=experiment, result=result, user_context=user_context)
+
+    gb.set_tracking_callback(wrapper)
+    gb.run(Experiment(key="wrapped", variations=[0, 1]))
+
+    assert order == ["plugin", "user"]
+    gb.destroy()
+
+
+def test_feature_usage_callback_can_be_set_after_construction():
+    seen = []
+    gb = GrowthBook(attributes={"id": "1"}, features={"flag": {"defaultValue": 7}})
+
+    gb.get_feature_value("flag", 0)
+    assert seen == []
+
+    gb.set_feature_usage_callback(lambda key, result, user_context: seen.append(key))
+    gb.get_feature_value("flag", 0)
+    assert seen == ["flag"]
+
+    assert gb.get_feature_usage_callback() is not None
+    gb.set_feature_usage_callback(None)
+    gb.get_feature_value("flag", 0)
+    assert seen == ["flag"]
+
+    gb.destroy()
+
+
+def test_setting_tracking_callback_does_not_flush_deferred_buffer():
+    # The deferred buffer feeds get_deferred_tracking_calls() for hand-off to a
+    # client SDK. Draining it into a newly set callback would double-report,
+    # since the buffer records independently of the callback.
+    gb = GrowthBook(attributes={"id": "1"}, defer_tracking=True)
+    gb.run(Experiment(key="buffered", variations=[0, 1]))
+
+    buffered_before = gb.get_deferred_tracking_calls()
+    assert len(buffered_before) == 1
+
+    calls = []
+    gb.set_tracking_callback(
+        lambda experiment, result, user_context: calls.append(experiment.key)
+    )
+
+    assert calls == []  # nothing replayed
+    assert len(gb.get_deferred_tracking_calls()) == 1  # still retrievable
+
+    gb.destroy()
+
+
+def test_throwing_runtime_callback_cannot_break_evaluation():
+    gb = GrowthBook(attributes={"id": "1"}, features={"flag": {"defaultValue": 7}})
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("sink exploded")
+
+    gb.set_tracking_callback(boom)
+    gb.set_feature_usage_callback(boom)
+
+    assert gb.run(Experiment(key="safe", variations=[0, 1])).value in (0, 1)
+    assert gb.get_feature_value("flag", 0) == 7
+
+    gb.destroy()

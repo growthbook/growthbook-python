@@ -528,6 +528,41 @@ gb = GrowthBook(
 )
 ```
 
+#### Setting Callbacks at Runtime
+
+When the sink isn't known at construction time — a framework decides it later,
+or a plugin installs it — both callbacks can be set after the fact. They take
+effect on the next evaluation; no re-initialization is needed.
+
+```python
+gb.set_tracking_callback(on_experiment_viewed)
+gb.set_feature_usage_callback(on_feature_usage)
+```
+
+`get_tracking_callback()` and `get_feature_usage_callback()` return the current
+sink, so a consumer can wrap rather than replace it:
+
+```python
+original = gb.get_tracking_callback()
+
+def wrapper(experiment, result, user_context):
+    my_own_sink(experiment, result)
+    if original:
+        original(experiment=experiment, result=result, user_context=user_context)
+
+gb.set_tracking_callback(wrapper)
+```
+
+Pass `None` to detach. A callback that raises is caught and logged, so it can't
+break evaluation.
+
+Setting a tracking callback does **not** replay the deferred tracking buffer.
+With `defer_tracking=True` the buffer records exposures independently of the
+callback, for hand-off to a client SDK via `get_deferred_tracking_calls()`;
+replaying it into a newly installed sink would report the same exposures twice.
+Buffered calls stay retrievable through the getter, and evaluations after the
+call reach the new callback normally.
+
 #### Built-in Tracking Plugin
 
 For easier setup, you can use the built-in tracking plugin that automatically sends experiment and feature events to GrowthBook's data warehouse:

@@ -182,8 +182,9 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
             if self.additional_callback:
                 self._safe_execute(self.additional_callback, experiment, result, user_context)
 
-        if hasattr(gb_instance, "_trackingCallback"):
-            original = gb_instance._trackingCallback
+        if hasattr(gb_instance, "set_tracking_callback"):
+            # Wrap rather than replace: read the existing sink and chain to it.
+            original = gb_instance.get_tracking_callback()
 
             def legacy_wrapper(experiment: Any, result: Any, user_context: Any = None) -> None:
                 tracking_wrapper(experiment, result, user_context)
@@ -192,7 +193,7 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
                     # invoked with keyword arguments, same as both clients do.
                     self._safe_execute(original, experiment=experiment, result=result, user_context=user_context)
 
-            gb_instance._trackingCallback = legacy_wrapper
+            gb_instance.set_tracking_callback(legacy_wrapper)
 
         elif hasattr(gb_instance, "options") and hasattr(
             gb_instance.options, "on_experiment_viewed"
@@ -209,7 +210,7 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
 
         else:
             self.logger.warning(
-                "_trackingCallback or on_experiment_viewed not found — "
+                "set_tracking_callback or on_experiment_viewed not found — "
                 "experiment tracking may not work"
             )
 
