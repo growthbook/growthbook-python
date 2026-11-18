@@ -338,6 +338,27 @@ To use the built-in fetching and caching logic, in the `GrowthBook` constructor,
 
 Then, call the `load_features()` method to initiate the HTTP request with a cache layer.
 
+#### Request timeouts
+
+Feature fetches and remote-eval calls are bounded by `request_timeout`
+(seconds, applied to both connect and read), defaulting to 2 seconds. On
+timeout the SDK falls back to its cache or an inline payload, so a slow or
+unreachable endpoint bounds startup instead of blocking it.
+
+```python
+gb = GrowthBook(
+  api_host = "https://cdn.growthbook.io",
+  client_key = "sdk-abc123",
+  request_timeout = 5,          # seconds; None waits indefinitely
+)
+```
+
+`http_connect_timeout` and `http_read_timeout` override it per phase; either
+can be set on its own and the other inherits `request_timeout`. A value of `0`
+or below is rejected at construction rather than treated as "no timeout" —
+pass `None` if you really want to wait forever. The same options apply to
+`Options` for the async client.
+
 Here's a full example:
 
 ```python

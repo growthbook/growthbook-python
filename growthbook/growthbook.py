@@ -38,7 +38,9 @@ from .common_types import (
     FeatureRule,
     TrackingBuffer,
     TrackingDedupeKey,
+    DEFAULT_REQUEST_TIMEOUT,
     build_remote_eval_payload,
+    resolve_request_timeouts,
     features_from_dict,
     tracking_dedupe_key,
     tracking_user_context,
@@ -381,8 +383,12 @@ class FeatureRepository(object):
     def __init__(self) -> None:
         self.cache: AbstractFeatureCache = InMemoryFeatureCache()
         self.http: Optional[PoolManager] = None
-        self.http_connect_timeout: Optional[int] = None
-        self.http_read_timeout: Optional[int] = None
+        # Timeout the cached pool was built with, so a later configuration
+        # change rebuilds it instead of silently keeping the first one.
+        self._http_timeout_key: Optional[Tuple[Optional[float], Optional[float]]] = None
+        self.request_timeout: Optional[float] = DEFAULT_REQUEST_TIMEOUT
+        self.http_connect_timeout: Optional[float] = None
+        self.http_read_timeout: Optional[float] = None
         self.sse_client: Optional[SSEClient] = None
         self._feature_update_callbacks: List[Callable[[Dict[str, Any]], None]] = []
         
@@ -505,12 +511,37 @@ class FeatureRepository(object):
         self._user_agent_suffix = value
 
     # Perform the GET request (separate method for easy mocking)
+    def _pool(self) -> PoolManager:
+        """The shared pool, rebuilt when the configured timeouts change.
+
+        Each override applies on its own — the old `connect and read` meant
+        setting just one silently did nothing, and a 0 disabled both — and the
+        resolved values are finite unless the caller opted out with None.
+        """
+        connect, read = resolve_request_timeouts(
+            self.request_timeout, self.http_connect_timeout, self.http_read_timeout
+        )
+        key = (connect, read)
+        if self.http is None or self._http_timeout_key != key:
+            self.http = PoolManager(timeout=Timeout(connect=connect, read=read))
+            self._http_timeout_key = key
+        return self.http
+
+    def _client_timeout(self) -> "aiohttp.ClientTimeout":
+        """aiohttp equivalent of the pool's timeouts.
+
+        The async fetches used to build a bare ClientSession, so these options
+        never reached them and aiohttp's own 300s default applied — bounded,
+        but neither configurable nor a sensible startup budget."""
+        connect, read = resolve_request_timeouts(
+            self.request_timeout, self.http_connect_timeout, self.http_read_timeout
+        )
+        # sock_read bounds the gap between bytes; total would also cover a
+        # legitimately large payload, which is not what a timeout should cut.
+        return aiohttp.ClientTimeout(sock_connect=connect, sock_read=read)
+
     def _get(self, url: str, headers: Optional[Dict[str, str]] = None) -> "BaseHTTPResponse":
-        timeout = None
-        if self.http_connect_timeout and self.http_read_timeout:
-            timeout = Timeout(connect=self.http_connect_timeout, read=self.http_read_timeout)
-        self.http = self.http or PoolManager(timeout=timeout)
-        return self.http.request("GET", url, headers=headers or {})
+        return self._pool().request("GET", url, headers=headers or {})
     
     def _get_headers(self, client_key: str, existing_headers: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         headers = existing_headers or {}
@@ -525,12 +556,8 @@ class FeatureRepository(object):
 
     # Perform the POST request (separate method for easy mocking)
     def _post(self, url: str, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None) -> "BaseHTTPResponse":
-        timeout = None
-        if self.http_connect_timeout and self.http_read_timeout:
-            timeout = Timeout(connect=self.http_connect_timeout, read=self.http_read_timeout)
-        self.http = self.http or PoolManager(timeout=timeout)
         body = json.dumps(payload).encode("utf-8")
-        return self.http.request("POST", url, body=body, headers=headers or {})
+        return self._pool().request("POST", url, body=body, headers=headers or {})
 
     def _fetch_and_decode_post(
         self, api_host: str, client_key: str, payload: Dict[str, Any]
@@ -560,7 +587,7 @@ class FeatureRepository(object):
         headers["Content-Type"] = "application/json"
         logger.debug(f"[Async] Remote-eval POST to {url}")
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(timeout=self._client_timeout()) as session:
                 async with session.post(url, json=payload, headers=headers) as response:
                     if response.status >= 400:
                         logger.warning(
@@ -657,7 +684,7 @@ class FeatureRepository(object):
                 logger.debug(f"[Async] No ETag cache found for URL: {url}")
         
         try:
-            async with aiohttp.ClientSession() as session:
+            async with aiohttp.ClientSession(timeout=self._client_timeout()) as session:
                 async with session.get(url, headers=headers) as response:
                     # Handle 304 Not Modified - content hasn't changed
                     if response.status == 304:
@@ -938,8 +965,9 @@ class GrowthBook(object):
         groups: Optional[Dict[str, Any]] = None,
         overrides: Optional[Dict[str, Any]] = None,
         forcedVariations: Optional[Dict[str, Any]] = None,
-        http_connect_timeout: Optional[int] = None,
-        http_read_timeout: Optional[int] = None,
+        request_timeout: Optional[float] = DEFAULT_REQUEST_TIMEOUT,
+        http_connect_timeout: Optional[float] = None,
+        http_read_timeout: Optional[float] = None,
         savedGroups: Optional[Dict[str, Any]] = None,
         remoteEval: bool = False,
         cacheKeyAttributes: Optional[List[str]] = None,
@@ -1075,6 +1103,14 @@ class GrowthBook(object):
 
         self._initialize_plugins()
 
+        # Before any load below: these used to be applied at the end of
+        # __init__, so a constructor-time fetch ran on the previous timeouts.
+        # Validated here so a bad value fails fast instead of at first request.
+        resolve_request_timeouts(request_timeout, http_connect_timeout, http_read_timeout)
+        feature_repo.request_timeout = request_timeout
+        feature_repo.http_connect_timeout = http_connect_timeout
+        feature_repo.http_read_timeout = http_read_timeout
+
         if self._streaming:
             self.load_features()
             self.start_auto_refresh()
@@ -1090,9 +1126,6 @@ class GrowthBook(object):
             # before the first eval. Matches the JS SDK init() behavior.
             self.load_features()
 
-        if http_connect_timeout and http_read_timeout:
-            feature_repo.http_connect_timeout = http_connect_timeout
-            feature_repo.http_read_timeout = http_read_timeout
 
     def _remote_eval_payload(self) -> Dict[str, Any]:
         return build_remote_eval_payload(
