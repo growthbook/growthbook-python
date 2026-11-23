@@ -556,6 +556,15 @@ gb.set_tracking_callback(wrapper)
 Pass `None` to detach. A callback that raises is caught and logged, so it can't
 break evaluation.
 
+These setters own only your callback. The built-in tracking plugin registers
+its own listener, so replacing or detaching your callback doesn't stop
+exposures from reaching GrowthBook, and `get_tracking_callback()` never returns
+the plugin's wrapper.
+
+Exposure dedupe is per instance, not per callback: an exposure this instance
+has already delivered is not re-sent to a newly installed callback. Later
+exposures reach it normally.
+
 Setting a tracking callback does **not** replay the deferred tracking buffer.
 With `defer_tracking=True` the buffer records exposures independently of the
 callback, for hand-off to a client SDK via `get_deferred_tracking_calls()`;
