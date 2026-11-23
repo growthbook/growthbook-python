@@ -38,9 +38,18 @@ from .plugins.base import PluginLike
 logger = logging.getLogger("growthbook")
 
 # Seconds. Finite so a hung endpoint can't block startup forever; generous
-# enough to survive a cold TLS handshake on a slow link. Matches the bound the
-# other SDKs settled on.
+# enough to survive a cold TLS handshake on a slow link. Stricter by design
+# than SDKs that leave requests unbounded unless the caller sets a timeout.
 DEFAULT_REQUEST_TIMEOUT = 2.0
+
+
+class _Unset(Enum):
+    """Sentinel type for "argument not passed", where None is itself a
+    meaningful value (e.g. request_timeout=None waits indefinitely)."""
+    TOKEN = 0
+
+
+UNSET = _Unset.TOKEN
 
 # Generic feature/experiment value type. Deliberately unbounded: a JSONValue
 # bound would reject TypedDict/dataclass-shaped fallbacks (see JS SDK issue #1729,

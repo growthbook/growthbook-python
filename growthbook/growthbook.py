@@ -5,6 +5,8 @@ feature flagging and A/B testing platform.
 More info at https://www.growthbook.io
 """
 import atexit
+import contextvars
+from contextlib import contextmanager
 import json
 import threading
 import logging
@@ -12,7 +14,7 @@ import warnings
 
 from abc import ABC, abstractmethod
 from dataclasses import replace
-from typing import TYPE_CHECKING, Optional, Any, Set, Tuple, List, Dict, Callable, cast
+from typing import TYPE_CHECKING, Optional, Any, Set, Tuple, List, Dict, Callable, Iterator, Union, cast
 
 from typing_extensions import deprecated
 
@@ -39,6 +41,8 @@ from .common_types import (
     TrackingBuffer,
     TrackingDedupeKey,
     DEFAULT_REQUEST_TIMEOUT,
+    UNSET,
+    _Unset,
     build_remote_eval_payload,
     resolve_request_timeouts,
     features_from_dict,
@@ -56,6 +60,7 @@ from aiohttp.client_exceptions import ClientConnectorError, ClientResponseError,
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives import padding
 from urllib3 import PoolManager, Timeout
+from urllib3.util.retry import Retry
 
 if TYPE_CHECKING:
     # Only present in urllib3 2.x; the runtime dependency allows 1.x too.
@@ -379,13 +384,33 @@ from collections import OrderedDict
 
 # ... (imports)
 
+# (connect, read) seconds for HTTP calls made on behalf of one GrowthBook
+# instance. Set only for the duration of that instance's call into the shared
+# feature_repo, so instances never write their timeouts into process-wide
+# state. Context variables are per thread and per asyncio task, so concurrent
+# instances can't see each other's values. Unset means the repository's own
+# attributes apply.
+_request_timeouts: "contextvars.ContextVar[Optional[Tuple[Optional[float], Optional[float]]]]" = (
+    contextvars.ContextVar("growthbook_request_timeouts", default=None)
+)
+
+# urllib3's default Retry(3) re-sends a GET that timed out, so the real bound
+# was about (1 + retries) x the timeout. Connection, read and status failures
+# are not retried — the SDK already falls back to cache or an inline payload —
+# and Retry-After is ignored, since honoring it is another unbounded wait.
+# Redirects are still followed.
+_NO_RETRY = Retry(
+    connect=0, read=0, other=0, status=0, redirect=3,
+    respect_retry_after_header=False,
+)
+
+
 class FeatureRepository(object):
     def __init__(self) -> None:
         self.cache: AbstractFeatureCache = InMemoryFeatureCache()
         self.http: Optional[PoolManager] = None
-        # Timeout the cached pool was built with, so a later configuration
-        # change rebuilds it instead of silently keeping the first one.
-        self._http_timeout_key: Optional[Tuple[Optional[float], Optional[float]]] = None
+        # Process-wide defaults, used when no GrowthBook instance has set its
+        # own timeouts for the current call (see `_request_timeouts`).
         self.request_timeout: Optional[float] = DEFAULT_REQUEST_TIMEOUT
         self.http_connect_timeout: Optional[float] = None
         self.http_read_timeout: Optional[float] = None
@@ -511,37 +536,47 @@ class FeatureRepository(object):
         self._user_agent_suffix = value
 
     # Perform the GET request (separate method for easy mocking)
-    def _pool(self) -> PoolManager:
-        """The shared pool, rebuilt when the configured timeouts change.
+    def _timeouts(self) -> Tuple[Optional[float], Optional[float]]:
+        """The (connect, read) seconds for the current call.
 
-        Each override applies on its own — the old `connect and read` meant
-        setting just one silently did nothing, and a 0 disabled both — and the
-        resolved values are finite unless the caller opted out with None.
-        """
-        connect, read = resolve_request_timeouts(
+        A GrowthBook instance's own settings win for the duration of its call;
+        otherwise this repository's attributes apply. Each override applies on
+        its own — the old `connect and read` meant setting just one silently
+        did nothing, and a 0 disabled both — and the result is finite unless
+        the caller opted out with None."""
+        scoped = _request_timeouts.get()
+        if scoped is not None:
+            return scoped
+        return resolve_request_timeouts(
             self.request_timeout, self.http_connect_timeout, self.http_read_timeout
         )
-        key = (connect, read)
-        if self.http is None or self._http_timeout_key != key:
-            self.http = PoolManager(timeout=Timeout(connect=connect, read=read))
-            self._http_timeout_key = key
+
+    def _pool(self) -> PoolManager:
+        """The shared pool. Created once, and never replaced: a pool assigned
+        from outside (a ProxyManager for a corporate proxy, a custom CA bundle)
+        is kept. Timeouts are applied per request instead."""
+        if self.http is None:
+            self.http = PoolManager()
         return self.http
 
+    def _request_kwargs(self) -> Dict[str, Any]:
+        connect, read = self._timeouts()
+        return {"timeout": Timeout(connect=connect, read=read), "retries": _NO_RETRY}
+
     def _client_timeout(self) -> "aiohttp.ClientTimeout":
-        """aiohttp equivalent of the pool's timeouts.
+        """aiohttp equivalent of the sync timeouts.
 
         The async fetches used to build a bare ClientSession, so these options
         never reached them and aiohttp's own 300s default applied — bounded,
-        but neither configurable nor a sensible startup budget."""
-        connect, read = resolve_request_timeouts(
-            self.request_timeout, self.http_connect_timeout, self.http_read_timeout
-        )
+        but neither configurable nor a sensible startup budget. aiohttp does
+        not retry, so no retry policy is needed here."""
+        connect, read = self._timeouts()
         # sock_read bounds the gap between bytes; total would also cover a
         # legitimately large payload, which is not what a timeout should cut.
         return aiohttp.ClientTimeout(sock_connect=connect, sock_read=read)
 
     def _get(self, url: str, headers: Optional[Dict[str, str]] = None) -> "BaseHTTPResponse":
-        return self._pool().request("GET", url, headers=headers or {})
+        return self._pool().request("GET", url, headers=headers or {}, **self._request_kwargs())
     
     def _get_headers(self, client_key: str, existing_headers: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         headers = existing_headers or {}
@@ -557,7 +592,9 @@ class FeatureRepository(object):
     # Perform the POST request (separate method for easy mocking)
     def _post(self, url: str, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None) -> "BaseHTTPResponse":
         body = json.dumps(payload).encode("utf-8")
-        return self._pool().request("POST", url, body=body, headers=headers or {})
+        return self._pool().request(
+            "POST", url, body=body, headers=headers or {}, **self._request_kwargs()
+        )
 
     def _fetch_and_decode_post(
         self, api_host: str, client_key: str, payload: Dict[str, Any]
@@ -847,9 +884,12 @@ class FeatureRepository(object):
                 return  # Already running
             
             self._refresh_stop_event.clear()
+            # Run in a copy of the caller's context so the poller keeps the
+            # timeouts of the instance that started it.
+            ctx = contextvars.copy_context()
             self._refresh_thread = threading.Thread(
-                target=self._background_refresh_worker,
-                args=(api_host, client_key, decryption_key, ttl, refresh_interval),
+                target=ctx.run,
+                args=(self._background_refresh_worker, api_host, client_key, decryption_key, ttl, refresh_interval),
                 daemon=True
             )
             self._refresh_thread.start()
@@ -965,7 +1005,6 @@ class GrowthBook(object):
         groups: Optional[Dict[str, Any]] = None,
         overrides: Optional[Dict[str, Any]] = None,
         forcedVariations: Optional[Dict[str, Any]] = None,
-        request_timeout: Optional[float] = DEFAULT_REQUEST_TIMEOUT,
         http_connect_timeout: Optional[float] = None,
         http_read_timeout: Optional[float] = None,
         savedGroups: Optional[Dict[str, Any]] = None,
@@ -985,6 +1024,11 @@ class GrowthBook(object):
         # set_remote_group_ids).
         remote_group_ids: Optional[List[str]] = None,
         remoteGroupIds: Optional[List[str]] = None,
+        # Appended last so every earlier positional index is preserved.
+        # Seconds for feature fetches and remote-eval calls made by this
+        # instance; None waits indefinitely. Not passing it uses
+        # feature_repo.request_timeout (DEFAULT_REQUEST_TIMEOUT unless changed).
+        request_timeout: Union[float, None, _Unset] = UNSET,
     ) -> None:
         remote_eval = remote_eval or remoteEval
         self._remote_group_ids = remote_group_ids if remote_group_ids is not None else remoteGroupIds
@@ -1103,13 +1147,15 @@ class GrowthBook(object):
 
         self._initialize_plugins()
 
-        # Before any load below: these used to be applied at the end of
-        # __init__, so a constructor-time fetch ran on the previous timeouts.
-        # Validated here so a bad value fails fast instead of at first request.
-        resolve_request_timeouts(request_timeout, http_connect_timeout, http_read_timeout)
-        feature_repo.request_timeout = request_timeout
-        feature_repo.http_connect_timeout = http_connect_timeout
-        feature_repo.http_read_timeout = http_read_timeout
+        # Kept on the instance, never written to the shared feature_repo: the
+        # last constructed instance must not reset every other one. Applied
+        # per call via `_timeout_scope`. Set before any load below so a
+        # constructor-time fetch uses them, and validated here so a bad value
+        # fails fast instead of at first request.
+        self._request_timeout = request_timeout
+        self._http_connect_timeout = http_connect_timeout
+        self._http_read_timeout = http_read_timeout
+        self._resolve_timeouts()
 
         if self._streaming:
             self.load_features()
@@ -1117,15 +1163,40 @@ class GrowthBook(object):
         elif self._stale_while_revalidate:
             # Start background refresh task for stale-while-revalidate
             self.load_features()  # Initial load
-            feature_repo.start_background_refresh(
-                self._api_host, self._client_key, self._decryption_key,
-                self._cache_ttl, self._stale_ttl
-            )
+            with self._timeout_scope():
+                feature_repo.start_background_refresh(
+                    self._api_host, self._client_key, self._decryption_key,
+                    self._cache_ttl, self._stale_ttl
+                )
         elif self._remoteEval:
             # Initial POST to /api/eval/{client_key} so features are populated
             # before the first eval. Matches the JS SDK init() behavior.
             self.load_features()
 
+
+    def _resolve_timeouts(self) -> Tuple[Optional[float], Optional[float]]:
+        """This instance's (connect, read) seconds. Whatever it didn't set
+        falls back, field by field, to the shared repository's attributes, so
+        configuring feature_repo directly still works."""
+        request_timeout = (
+            feature_repo.request_timeout if isinstance(self._request_timeout, _Unset)
+            else self._request_timeout
+        )
+        return resolve_request_timeouts(
+            request_timeout,
+            self._http_connect_timeout if self._http_connect_timeout is not None
+            else feature_repo.http_connect_timeout,
+            self._http_read_timeout if self._http_read_timeout is not None
+            else feature_repo.http_read_timeout,
+        )
+
+    @contextmanager
+    def _timeout_scope(self) -> Iterator[None]:
+        token = _request_timeouts.set(self._resolve_timeouts())
+        try:
+            yield
+        finally:
+            _request_timeouts.reset(token)
 
     def _remote_eval_payload(self) -> Dict[str, Any]:
         return build_remote_eval_payload(
@@ -1191,16 +1262,17 @@ class GrowthBook(object):
         would just return the stale cached payload — defeating the
         invalidation."""
         payload = self._remote_eval_payload() if self._remoteEval else None
-        response = feature_repo.load_features(
-            self._api_host,
-            self._client_key,
-            self._decryption_key,
-            self._cache_ttl,
-            remote_eval=self._remoteEval,
-            payload=payload,
-            cache_key_attributes=self._cacheKeyAttributes,
-            force_refresh=force_refresh,
-        )
+        with self._timeout_scope():
+            response = feature_repo.load_features(
+                self._api_host,
+                self._client_key,
+                self._decryption_key,
+                self._cache_ttl,
+                remote_eval=self._remoteEval,
+                payload=payload,
+                cache_key_attributes=self._cacheKeyAttributes,
+                force_refresh=force_refresh,
+            )
         if response is not None:
             self._ingest_payload(response)
 
@@ -1209,16 +1281,17 @@ class GrowthBook(object):
             raise ValueError("Must specify `client_key` to refresh features")
 
         payload = self._remote_eval_payload() if self._remoteEval else None
-        features = await feature_repo.load_features_async(
-            self._api_host,
-            self._client_key,
-            self._decryption_key,
-            self._cache_ttl,
-            remote_eval=self._remoteEval,
-            payload=payload,
-            cache_key_attributes=self._cacheKeyAttributes,
-            force_refresh=force_refresh,
-        )
+        with self._timeout_scope():
+            features = await feature_repo.load_features_async(
+                self._api_host,
+                self._client_key,
+                self._decryption_key,
+                self._cache_ttl,
+                remote_eval=self._remoteEval,
+                payload=payload,
+                cache_key_attributes=self._cacheKeyAttributes,
+                force_refresh=force_refresh,
+            )
 
         if features is not None:
             self._ingest_payload(features)

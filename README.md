@@ -359,6 +359,27 @@ or below is rejected at construction rather than treated as "no timeout" —
 pass `None` if you really want to wait forever. The same options apply to
 `Options` for the async client.
 
+The bound is per attempt and there are no retries: a request that times out
+fails over to the cache instead of being re-sent.
+
+Timeouts passed to `GrowthBook(...)` apply to that instance's requests only;
+constructing another instance doesn't change them. Anything an instance
+doesn't set falls back to the shared repository, so process-wide defaults can
+still be set once:
+
+```python
+from growthbook import feature_repo
+
+feature_repo.request_timeout = 5
+```
+
+A pool you assign to `feature_repo.http` (for example a `ProxyManager`) is kept
+as is; the timeouts are applied per request.
+
+**Upgrading:** requests used to wait indefinitely (sync) or up to 300 seconds
+(async) by default. To keep that behavior, pass `request_timeout=None`, or set
+`feature_repo.request_timeout = None` once for the whole process.
+
 Here's a full example:
 
 ```python
