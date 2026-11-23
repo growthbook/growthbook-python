@@ -2169,6 +2169,17 @@ def test_background_refresh_backs_off_after_failures(mocker):
     assert waits[1] < waits[3]
 
 
+def test_backoff_never_waits_less_than_the_interval():
+    # With an interval above the cap, clipping to the cap would retry a failing
+    # CDN more often than a healthy one is polled.
+    from growthbook.growthbook import backoff_delay, MAX_REFRESH_BACKOFF_SECONDS
+
+    for base in (MAX_REFRESH_BACKOFF_SECONDS + 1, 600, 3600):
+        for attempt in range(1, 10):
+            delay = backoff_delay(base, attempt)
+            assert base <= delay <= base * 2, (base, attempt, delay)
+
+
 def test_background_refresh_backoff_is_capped_and_resets():
     from growthbook.growthbook import backoff_delay, MAX_REFRESH_BACKOFF_SECONDS
 

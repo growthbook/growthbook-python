@@ -17,6 +17,7 @@ import traceback
 from collections import OrderedDict
 from datetime import datetime
 from growthbook import FeatureRepository, feature_repo
+from .growthbook import backoff_delay
 from contextlib import asynccontextmanager
 
 from .core import _eval_feature_and_report, _hash_string, _is_hashable, reduce_payload, run_experiment
@@ -180,7 +181,10 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         # down the CDN path on a fresh client.
         self._remote_eval = remote_eval
         self._refresh_lock = threading.Lock()
+        # SSE lifecycle task. Polling gets its own task so the two can run
+        # side by side (see `start_feature_refresh`).
         self._refresh_task: Optional[asyncio.Task[None]] = None
+        self._poll_task: Optional[asyncio.Task[None]] = None
         self._stop_event = asyncio.Event()
         self._backoff = BackoffStrategy()
         self._feature_cache = FeatureCache()
@@ -521,11 +525,16 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         `bypass_cache` makes the configured interval the interval actually
         used. Without it the loop goes through the feature cache, so any
         interval shorter than `cache_ttl` issues no request at all — it just
-        re-reads the cached payload and sleeps again."""
-        if self._refresh_task:
+        re-reads the cached payload and sleeps again.
+
+        A failed fetch usually surfaces as `None` rather than an exception, so
+        both count as failures: the wait grows from `interval` via
+        `backoff_delay` and returns to `interval` on the next success."""
+        if self._poll_task:
             return
 
         async def refresh_loop() -> None:
+            failures = 0
             try:
                 while not self._stop_event.is_set():
                     async with self.refresh_operation() as should_refresh:
@@ -540,23 +549,19 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                                 )
                                 if response is not None:
                                     await self._handle_feature_update(response)
-                                # On success, reset backoff and use normal interval
-                                self._backoff.reset()
-                                try:
-                                    await asyncio.sleep(interval)
-                                except asyncio.CancelledError:
-                                    # Allow cancellation during sleep
-                                    raise
+                                    failures = 0
+                                else:
+                                    failures += 1
                             except Exception as e:
-                                # On failure, use backoff delay
-                                delay = self._backoff.next_delay()
-                                logger.error(f"Refresh failed, next attempt in {delay:.2f}s: {str(e)}")
+                                failures += 1
+                                logger.error(f"Refresh failed: {str(e)}")
                                 traceback.print_exc()
-                                try:
-                                    await asyncio.sleep(delay)
-                                except asyncio.CancelledError:
-                                    # Allow cancellation during sleep
-                                    raise
+                    delay = backoff_delay(interval, failures) if failures else interval
+                    if failures:
+                        logger.warning(
+                            f"Refresh failed {failures} time(s) in a row, next attempt in {delay:.2f}s"
+                        )
+                    await asyncio.sleep(delay)
             except asyncio.CancelledError:
                 # Clean exit on cancellation
                 raise
@@ -564,7 +569,7 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                 # Ensure we're marked as stopped
                 self._stop_event.set()
 
-        self._refresh_task = asyncio.create_task(refresh_loop())
+        self._poll_task = asyncio.create_task(refresh_loop())
 
     async def start_feature_refresh(
         self,
@@ -615,19 +620,22 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
             except Exception:
                 logger.exception("Error draining SWR background tasks")
             self._swr_tasks.clear()
-        if self._refresh_task:
-            # Cancel the task
-            self._refresh_task.cancel()
+        # Cancel and await both the SSE lifecycle task and the polling task;
+        # with SSE + polling_interval both are running.
+        for refresh_task in (self._refresh_task, self._poll_task):
+            if refresh_task is None:
+                continue
+            refresh_task.cancel()
             try:
                 # Wait for it to actually finish
-                await self._refresh_task
+                await refresh_task
             except asyncio.CancelledError:
                 pass
             except Exception as e:
                 logger.error(f"Error during refresh task cleanup: {e}")
-            finally:
-                self._refresh_task = None
-                self._backoff.reset()
+        self._refresh_task = None
+        self._poll_task = None
+        self._backoff.reset()
         self._stop_event.clear()
 
     async def __aenter__(self) -> "EnhancedFeatureRepository":

@@ -302,7 +302,7 @@ client = GrowthBookClient(Options(
 ))
 ```
 
-Two things worth knowing:
+Three things worth knowing:
 
 **It runs alongside SSE, not instead of it.** Combine it with
 `refresh_strategy=SERVER_SENT_EVENTS` and you get both. That is the point: a
@@ -312,6 +312,11 @@ yet, so polling is what keeps such an app refreshing.
 **The configured interval is the interval used.** Polling bypasses the feature
 cache. Without `polling_interval` set, the built-in refresh goes through the
 cache, so an interval shorter than `cache_ttl` issues no requests at all.
+
+**Failures back off.** After a failed refresh the wait grows exponentially from
+the interval (with jitter), up to five minutes or the interval itself, whichever
+is longer, and returns to the interval on the next success. It never retries
+faster than the configured interval.
 
 Out-of-range values (non-positive, non-numeric, or longer than a day) are
 rejected with a warning and polling stays off, rather than being clamped — a

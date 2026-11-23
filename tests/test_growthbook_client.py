@@ -1826,18 +1826,68 @@ async def test_polling_without_bypass_is_capped_by_the_cache():
 @pytest.mark.asyncio
 async def test_polling_runs_alongside_sse():
     """Polling is orthogonal to the strategy: a stream blocked by a proxy is
-    exactly when the app still needs refreshes."""
+    exactly when the app still needs refreshes. Only the network is stubbed, so
+    the two tasks have to actually coexist."""
     EnhancedFeatureRepository._instances = {}
     repo = EnhancedFeatureRepository("https://test.growthbook.io", "k3")
+    calls = []
 
-    with patch.object(repo, "_start_sse_refresh", new_callable=AsyncMock) as sse, \
-         patch.object(repo, "_start_http_refresh", new_callable=AsyncMock) as http:
+    async def fake_fetch(api_host, client_key):
+        calls.append(1)
+        return {"features": {}, "savedGroups": {}}
+
+    with patch.object(repo, "_fetch_and_decode_async", side_effect=fake_fetch), \
+         patch.object(repo, "startAutoRefresh") as sse_start, \
+         patch.object(repo, "stopAutoRefresh"):
         await repo.start_feature_refresh(
-            FeatureRefreshStrategy.SERVER_SENT_EVENTS, polling_interval=30
+            FeatureRefreshStrategy.SERVER_SENT_EVENTS, polling_interval=0.02
         )
+        await asyncio.sleep(0.3)
+        sse_task, poll_task = repo._refresh_task, repo._poll_task
+        await repo.stop_refresh()
 
-    sse.assert_awaited_once()
-    http.assert_awaited_once_with(30, bypass_cache=True)
+    sse_start.assert_called_once()
+    assert len(calls) > 5, f"expected repeated polls alongside SSE, got {len(calls)}"
+    # stop_refresh tears both down.
+    assert sse_task is not None and sse_task.done()
+    assert poll_task is not None and poll_task.done()
+    assert repo._refresh_task is None and repo._poll_task is None
+
+
+@pytest.mark.asyncio
+async def test_polling_backs_off_when_fetch_returns_none():
+    """A failed fetch is reported as None, not raised. It must still back off,
+    or an unreachable CDN gets a request every interval indefinitely."""
+    EnhancedFeatureRepository._instances = {}
+    repo = EnhancedFeatureRepository("https://test.growthbook.io", "k4")
+    real_sleep = asyncio.sleep
+    sleeps = []
+    results = iter([None, None, None, {"features": {}, "savedGroups": {}}, None])
+
+    async def fake_fetch(api_host, client_key):
+        return next(results)
+
+    async def record_sleep(delay, *args, **kwargs):
+        sleeps.append(delay)
+        if len(sleeps) == 5:
+            repo._stop_event.set()
+        await real_sleep(0)
+
+    with patch.object(repo, "_fetch_and_decode_async", side_effect=fake_fetch), \
+         patch("growthbook.growthbook_client.asyncio.sleep", side_effect=record_sleep):
+        await repo._start_http_refresh(interval=10, bypass_cache=True)
+        task = repo._poll_task
+        await asyncio.wait_for(task, timeout=5)
+    await repo.stop_refresh()
+
+    assert len(sleeps) == 5, sleeps
+    # Three failures: growing waits, never shorter than the interval.
+    assert 10 <= sleeps[0] < 20
+    assert 20 <= sleeps[1] < 40
+    assert 40 <= sleeps[2] < 80
+    # Success resets to the plain interval; the next failure starts over.
+    assert sleeps[3] == 10
+    assert 10 <= sleeps[4] < 20
 
 
 def test_polling_interval_validation():

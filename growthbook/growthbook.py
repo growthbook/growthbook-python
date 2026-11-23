@@ -100,6 +100,10 @@ def backoff_delay(base: float, attempt: int, cap: float = MAX_REFRESH_BACKOFF_SE
     Jitter is proportional rather than a flat window so that many clients
     retrying the same host spread out instead of re-colliding on the next tick.
     """
+    # Never below the configured interval: with an interval above the cap,
+    # clipping to the cap would retry a failing host more often than a healthy
+    # one is polled.
+    cap = max(cap, base)
     delay = min(base * (2 ** max(attempt - 1, 0)), cap)
     return float(delay * (1 + random.random()))
 
