@@ -41,6 +41,12 @@ from .common_types import (
     TrackingBuffer,
     TrackingDedupeKey,
     DEFAULT_REQUEST_TIMEOUT,
+    DEFAULT_MAX_FETCH_RETRIES,
+    DEFAULT_FETCH_RETRY_MAX_DELAY,
+    fetch_retry_delay,
+    log_fetch_retry,
+    log_fetch_retries_exhausted,
+    validate_fetch_retry_options,
     UNSET,
     _Unset,
     build_remote_eval_payload,
@@ -1066,6 +1072,12 @@ class GrowthBook(object):
         # instance; None waits indefinitely. Not passing it uses
         # feature_repo.request_timeout (DEFAULT_REQUEST_TIMEOUT unless changed).
         request_timeout: Union[float, None, _Unset] = UNSET,
+        # After a failed fetch, retry in the background up to this many times
+        # (1s, 2s, 4s, 8s, 16s, capped at fetch_retry_max_delay). The failed
+        # call itself returns at once with the best available features, so
+        # retries never extend startup. 0 disables retrying.
+        max_fetch_retries: int = DEFAULT_MAX_FETCH_RETRIES,
+        fetch_retry_max_delay: float = DEFAULT_FETCH_RETRY_MAX_DELAY,
     ) -> None:
         # Kept on the instance, never written to the shared feature_repo: the
         # last constructed instance must not reset every other one. Applied
@@ -1077,6 +1089,14 @@ class GrowthBook(object):
         self._http_connect_timeout = http_connect_timeout
         self._http_read_timeout = http_read_timeout
         self._resolve_timeouts()
+
+        validate_fetch_retry_options(max_fetch_retries, fetch_retry_max_delay)
+        self._max_fetch_retries = max_fetch_retries
+        self._fetch_retry_max_delay = fetch_retry_max_delay
+        self._fetch_retry_thread: Optional[threading.Thread] = None
+        self._fetch_retry_lock = threading.Lock()
+        # Set by destroy(); stops a pending retry and prevents new ones.
+        self._fetch_retry_stop = threading.Event()
 
         remote_eval = remote_eval or remoteEval
         self._remote_group_ids = remote_group_ids if remote_group_ids is not None else remoteGroupIds
@@ -1310,9 +1330,21 @@ class GrowthBook(object):
         Without it, an immediate `load_features()` after such a signal
         would just return the stale cached payload — defeating the
         invalidation."""
+        self._load_features(force_refresh, retry_on_failure=True)
+
+    def _load_features(self, force_refresh: bool, retry_on_failure: bool) -> None:
+        response = self._fetch_once(force_refresh)
+        if response is not None:
+            self._ingest_payload(response)
+        elif retry_on_failure:
+            self._schedule_fetch_retry(force_refresh)
+
+    def _fetch_once(self, force_refresh: bool) -> Optional[Dict[str, Any]]:
+        """One fetch through the shared repository. None means it failed and
+        there was no usable cache entry either."""
         payload = self._remote_eval_payload() if self._remoteEval else None
         with self._timeout_scope():
-            response = feature_repo.load_features(
+            return feature_repo.load_features(
                 self._api_host,
                 self._client_key,
                 self._decryption_key,
@@ -1322,8 +1354,44 @@ class GrowthBook(object):
                 cache_key_attributes=self._cacheKeyAttributes,
                 force_refresh=force_refresh,
             )
-        if response is not None:
-            self._ingest_payload(response)
+
+    def _schedule_fetch_retry(self, force_refresh: bool) -> None:
+        """Start background retries of a failed fetch, unless disabled, already
+        running, or the instance is destroyed."""
+        if self._max_fetch_retries <= 0 or not self._client_key:
+            return
+        with self._fetch_retry_lock:
+            if self._fetch_retry_stop.is_set():
+                return
+            if self._fetch_retry_thread is not None and self._fetch_retry_thread.is_alive():
+                return
+            self._fetch_retry_thread = threading.Thread(
+                target=self._fetch_retry_worker,
+                args=(force_refresh,),
+                name="growthbook-fetch-retry",
+                daemon=True,
+            )
+            self._fetch_retry_thread.start()
+
+    def _fetch_retry_worker(self, force_refresh: bool) -> None:
+        total = self._max_fetch_retries
+        for attempt in range(1, total + 1):
+            delay = fetch_retry_delay(attempt, self._fetch_retry_max_delay)
+            log_fetch_retry(attempt, total, delay)
+            if self._fetch_retry_stop.wait(delay):
+                return
+            try:
+                response = self._fetch_once(force_refresh)
+            except Exception as e:
+                logger.warning(f"Feature fetch retry {attempt}/{total} raised: {e}")
+                response = None
+            if self._fetch_retry_stop.is_set():
+                return
+            if response is not None:
+                self._ingest_payload(response)
+                logger.info("Feature fetch succeeded on retry attempt %d/%d.", attempt, total)
+                return
+        log_fetch_retries_exhausted(total)
 
     async def load_features_async(self, force_refresh: bool = False) -> None:
         if not self._client_key:
@@ -1344,6 +1412,8 @@ class GrowthBook(object):
 
         if features is not None:
             self._ingest_payload(features)
+        else:
+            self._schedule_fetch_retry(force_refresh)
 
     def _features_event_handler(self, features: str) -> None:
         decoded = json.loads(features)
@@ -1500,7 +1570,11 @@ class GrowthBook(object):
     def destroy(self, timeout: float = 10) -> None:
         """Gracefully destroy the GrowthBook instance"""
         logger.debug("Starting GrowthBook destroy process")
-        
+
+        # Stop any pending fetch retry (it waits on this event) and refuse new
+        # ones, so a destroyed instance never ingests a late response.
+        self._fetch_retry_stop.set()
+
         try:
             # Clean up plugins
             logger.debug("Cleaning up plugins")
@@ -1618,7 +1692,9 @@ class GrowthBook(object):
             return  # Skip cache checks - SSE or background refresh handles freshness
 
         try:
-            self.load_features()
+            # No background retry from here: this runs on every evaluation, so
+            # the next evaluation already retries a failed lazy refresh.
+            self._load_features(force_refresh=False, retry_on_failure=False)
         except Exception as e:
             logger.warning(f"Failed to refresh features: {e}")
 

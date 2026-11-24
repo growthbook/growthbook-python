@@ -43,6 +43,46 @@ logger = logging.getLogger("growthbook")
 # than SDKs that leave requests unbounded unless the caller sets a timeout.
 DEFAULT_REQUEST_TIMEOUT = 2.0
 
+# Bounded retry of a failed feature fetch: 1s, 2s, 4s, 8s, 16s, then stop and
+# keep the best available features (cache or inline payload). Retries run in
+# the background — the first attempt alone bounds startup.
+DEFAULT_MAX_FETCH_RETRIES = 5
+DEFAULT_FETCH_RETRY_MAX_DELAY = 16.0
+FETCH_RETRY_INITIAL_DELAY = 1.0
+
+
+def validate_fetch_retry_options(max_retries: Any, max_delay: Any) -> None:
+    """Raise ValueError for an unusable retry configuration. 0 retries is
+    valid and disables retrying."""
+    if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+        raise ValueError(
+            f"max_fetch_retries must be a non-negative integer, got {max_retries!r}"
+        )
+    if isinstance(max_delay, bool) or not isinstance(max_delay, (int, float)) or max_delay <= 0:
+        raise ValueError(
+            f"fetch_retry_max_delay must be a positive number of seconds, got {max_delay!r}"
+        )
+
+
+def fetch_retry_delay(attempt: int, max_delay: float) -> float:
+    """Seconds to wait before retry number `attempt` (1-based): doubles from
+    FETCH_RETRY_INITIAL_DELAY, capped at `max_delay`. Deterministic, so the
+    logged delay is the delay actually waited."""
+    return float(min(FETCH_RETRY_INITIAL_DELAY * (2 ** (attempt - 1)), max_delay))
+
+
+def log_fetch_retry(attempt: int, total: int, delay: float) -> None:
+    logger.warning(
+        "Feature fetch failed. Retry attempt %d/%d in %dms.", attempt, total, round(delay * 1000)
+    )
+
+
+def log_fetch_retries_exhausted(total: int) -> None:
+    logger.error(
+        "Feature fetch failed after %d retries; keeping the best available "
+        "features (cache or inline payload).", total
+    )
+
 
 class _Unset(Enum):
     """Sentinel type for "argument not passed", where None is itself a
@@ -794,6 +834,10 @@ class Options:
     remote_eval: bool = False
     cache_key_attributes: Optional[List[str]] = None
     remote_eval_cache_size: int = 1000
+    # Background retries after a failed initial fetch (see
+    # DEFAULT_MAX_FETCH_RETRIES). 0 disables retrying.
+    max_fetch_retries: int = DEFAULT_MAX_FETCH_RETRIES
+    fetch_retry_max_delay: float = DEFAULT_FETCH_RETRY_MAX_DELAY
     # Opt-in sticky bucket prefetch cache for the async client. 0 (default)
     # disables caching: assignments are fetched per evaluation context,
     # matching the JS SDK's server-side GrowthBookClient. When > 0, fetched

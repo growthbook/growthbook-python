@@ -267,8 +267,10 @@ def test_constructor_does_not_touch_the_shared_repo():
 
 def test_each_instance_fetches_with_its_own_timeout():
     seen = []
-    long_lived = GrowthBook(api_host="https://example.invalid", client_key="a", request_timeout=10)
-    per_request = GrowthBook(api_host="https://example.invalid", client_key="b")
+    long_lived = GrowthBook(
+        api_host="https://example.invalid", client_key="a", request_timeout=10, max_fetch_retries=0
+    )
+    per_request = GrowthBook(api_host="https://example.invalid", client_key="b", max_fetch_retries=0)
 
     def fake_get(url, headers=None):
         seen.append(feature_repo._timeouts())
@@ -297,10 +299,11 @@ def test_direct_repo_configuration_still_applies():
         feature_repo.http_connect_timeout = old
 
 
-def test_request_timeout_is_the_last_constructor_parameter():
-    # Appended last so existing positional call sites keep their meaning.
+def test_request_timeout_is_appended_after_existing_parameters():
+    # Appended after every earlier parameter so existing positional call sites
+    # keep their meaning.
     params = list(inspect.signature(GrowthBook.__init__).parameters)
-    assert params[-1] == "request_timeout"
+    assert params.index("request_timeout") == params.index("remoteGroupIds") + 1
     assert params.index("http_connect_timeout") == params.index("forcedVariations") + 1
 
 
