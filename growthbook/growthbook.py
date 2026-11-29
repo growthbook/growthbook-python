@@ -1097,6 +1097,11 @@ class GrowthBook(object):
         if self._client_key and not self._remoteEval:
             feature_repo.add_feature_update_callback(self._on_feature_update)
 
+        if http_connect_timeout is not None:
+            feature_repo.http_connect_timeout = http_connect_timeout
+        if http_read_timeout is not None:
+            feature_repo.http_read_timeout = http_read_timeout
+
         self._initialize_plugins()
 
         if self._streaming:
@@ -1113,11 +1118,6 @@ class GrowthBook(object):
             # Initial POST to /api/eval/{client_key} so features are populated
             # before the first eval. Matches the JS SDK init() behavior.
             self.load_features()
-
-        if http_connect_timeout is not None:
-            feature_repo.http_connect_timeout = http_connect_timeout
-        if http_read_timeout is not None:
-            feature_repo.http_read_timeout = http_read_timeout
 
     def _remote_eval_payload(self) -> Dict[str, Any]:
         return build_remote_eval_payload(

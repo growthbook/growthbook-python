@@ -4,7 +4,7 @@ from unittest.mock import patch
 import aiohttp
 import pytest
 
-from growthbook.growthbook import FeatureRepository
+from growthbook.growthbook import FeatureRepository, GrowthBook
 
 
 class _FakeResponse:
@@ -127,3 +127,35 @@ def test_sync_pool_manager_has_no_timeout_by_default():
         repo._get("https://cdn.growthbook.io/api/features/sdk-abc123")
 
     assert pool_manager.call_args.kwargs["timeout"] is None
+
+
+@pytest.mark.parametrize("connect, read", [(3, 7), (3, None), (None, 7)])
+def test_remote_eval_constructor_configures_timeout_before_first_request(connect, read):
+    with patch("growthbook.growthbook.feature_repo", FeatureRepository()), patch(
+        "growthbook.growthbook.PoolManager"
+    ) as pool_manager:
+        request = pool_manager.return_value.request
+        request.return_value.status = 200
+        request.return_value.data = b'{"features": {}}'
+        gb = GrowthBook(
+            api_host="https://proxy.example.com",
+            client_key="sdk-abc123",
+            remote_eval=True,
+            http_connect_timeout=connect,
+            http_read_timeout=read,
+        )
+        try:
+            request.assert_called_once()
+            assert request.call_args.args == (
+                "POST", "https://proxy.example.com/api/eval/sdk-abc123"
+            )
+            timeout = pool_manager.call_args.kwargs["timeout"]
+            assert timeout is not None
+            assert timeout.connect_timeout == connect
+            assert timeout.read_timeout == read
+
+            gb.load_features(force_refresh=True)
+            assert request.call_count == 2
+            pool_manager.assert_called_once()
+        finally:
+            gb.destroy()
