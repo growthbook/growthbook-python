@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import threading
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -785,15 +786,8 @@ class Options:
     on_experiment_viewed: Optional[AsyncTrackingCallback] = None
     on_feature_usage: Optional[AsyncFeatureUsageCallback] = None
     tracking_plugins: Optional[List["PluginLike"]] = None
-    # Seconds allowed for a feature fetch or remote-eval call — connect and
-    # read alike. Finite by default so a slow or black-hole endpoint bounds
-    # startup instead of blocking it: on timeout the SDK falls back to cache or
-    # an inline payload. Pass None to opt back into waiting forever; 0 or a
-    # negative value is rejected at construction rather than silently meaning
-    # "no timeout".
-    request_timeout: Optional[float] = DEFAULT_REQUEST_TIMEOUT
-    # Finer-grained overrides. Either may be set on its own; whichever is None
-    # falls back to request_timeout.
+    # Per-phase overrides of request_timeout (declared last, below). Either
+    # may be set on its own; whichever is None falls back to request_timeout.
     http_connect_timeout: Optional[float] = None
     http_read_timeout: Optional[float] = None
     event_logger: Optional[AsyncEventLogger] = None
@@ -808,6 +802,15 @@ class Options:
     # sticky_bucket_cache_size. Non-positive values disable caching.
     sticky_bucket_cache_ttl: float = 0
     sticky_bucket_cache_size: int = 1000
+    # Appended last so every existing positional argument keeps its meaning
+    # (Options is a plain positional dataclass).
+    # Seconds allowed for a feature fetch or remote-eval call — connect and
+    # read alike. Finite by default so a slow or black-hole endpoint bounds
+    # startup instead of blocking it: on timeout the SDK falls back to cache or
+    # an inline payload. Pass None to opt out (the async client then keeps
+    # aiohttp's own limit); 0, a negative or a non-finite value is rejected at
+    # construction rather than silently meaning "no timeout".
+    request_timeout: Optional[float] = DEFAULT_REQUEST_TIMEOUT
 
 
 @dataclass
@@ -934,7 +937,7 @@ def resolve_request_timeouts(
     request_timeout. `None` throughout means "wait forever" — an explicit
     opt-out, never the result of a falsy 0.
 
-    Raises ValueError on a non-positive or non-numeric value. Rejecting rather
+    Raises ValueError on a non-positive, non-finite or non-numeric value. Rejecting rather
     than clamping is deliberate: `timeout=0` reads as "no timeout" in several
     HTTP stacks, so silently accepting it would turn a typo into the unbounded
     wait this default exists to prevent."""
@@ -950,6 +953,13 @@ def resolve_request_timeouts(
         if value <= 0:
             raise ValueError(
                 f"{name} must be greater than 0, got {value!r}; "
+                "pass None to wait indefinitely"
+            )
+        if not math.isfinite(value):
+            # NaN slips past `<= 0` (every comparison is False) and infinity
+            # is not a usable socket timeout; None is the way to opt out.
+            raise ValueError(
+                f"{name} must be a finite number of seconds, got {value!r}; "
                 "pass None to wait indefinitely"
             )
 

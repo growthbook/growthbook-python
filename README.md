@@ -355,7 +355,8 @@ gb = GrowthBook(
 
 `http_connect_timeout` and `http_read_timeout` override it per phase; either
 can be set on its own and the other inherits `request_timeout`. A value of `0`
-or below is rejected at construction rather than treated as "no timeout" —
+or below, NaN or infinity is rejected at construction rather than treated as
+"no timeout" —
 pass `None` to opt out (the sync client then waits indefinitely, the async
 client falls back to aiohttp's own 300-second limit). The same options apply
 to `Options` for the async client, and are validated when `GrowthBookClient`

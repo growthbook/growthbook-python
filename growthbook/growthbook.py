@@ -598,10 +598,14 @@ class FeatureRepository(object):
         # out with None keeps aiohttp's default for it, and since that default
         # can itself be None (sock_read, and sock_connect on older aiohttp),
         # aiohttp's overall limit stays as the backstop.
+        # The connect limit goes to `connect` as well as `sock_connect`:
+        # sock_connect covers only the TCP connect, while `connect` covers
+        # acquiring the connection as a whole, hostname lookup included. Without
+        # it a stalled DNS lookup has no deadline once total is dropped.
         both_bounded = connect is not None and read is not None
         return aiohttp.ClientTimeout(
             total=None if both_bounded else default.total,
-            connect=default.connect,
+            connect=connect if connect is not None else default.connect,
             sock_connect=connect if connect is not None else default.sock_connect,
             sock_read=read if read is not None else default.sock_read,
         )

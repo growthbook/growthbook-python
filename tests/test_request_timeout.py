@@ -6,6 +6,7 @@ The default has to be finite: before it, `PoolManager(timeout=None)` meant
 black-hole endpoint blocked startup forever with no caller-visible bound.
 """
 
+import dataclasses
 import inspect
 import socket
 import threading
@@ -104,10 +105,11 @@ _DEFAULT = aiohttp.client.DEFAULT_TIMEOUT
     [
         # One phase opted out: its aiohttp default may be None (sock_read
         # always is), so the overall limit must stay as the backstop.
-        (2, None, (_DEFAULT.total, 2, _DEFAULT.sock_read)),
-        (None, 3, (_DEFAULT.total, _DEFAULT.sock_connect, 3)),
-        # Both bounded: total is dropped so a large payload isn't cut.
-        (2, 3, (None, 2, 3)),
+        (2, None, (_DEFAULT.total, 2, 2, _DEFAULT.sock_read)),
+        (None, 3, (_DEFAULT.total, _DEFAULT.connect, _DEFAULT.sock_connect, 3)),
+        # Both bounded: total is dropped so a large payload isn't cut, and the
+        # connect limit also covers hostname lookup via `connect`.
+        (2, 3, (None, 2, 2, 3)),
     ],
 )
 def test_async_timeout_per_phase(connect, read, expected):
@@ -116,7 +118,15 @@ def test_async_timeout_per_phase(connect, read, expected):
     repo.http_connect_timeout = connect
     repo.http_read_timeout = read
     timeout = repo._client_timeout()
-    assert (timeout.total, timeout.sock_connect, timeout.sock_read) == expected
+    assert (timeout.total, timeout.connect, timeout.sock_connect, timeout.sock_read) == expected
+
+
+def test_async_default_bounds_dns_lookup():
+    # sock_connect covers only the TCP connect. With total dropped and
+    # connect left None, a stalled DNS lookup had no deadline at all.
+    timeout = FeatureRepository()._client_timeout()
+    assert timeout.total is None
+    assert timeout.connect == DEFAULT_REQUEST_TIMEOUT
 
 
 def test_default_is_finite():
@@ -147,6 +157,17 @@ def test_zero_is_rejected_rather_than_disabling():
         resolve_request_timeouts(-1)
     with pytest.raises(ValueError, match="number of seconds"):
         resolve_request_timeouts("2")  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_non_finite_timeout_is_rejected(value):
+    # NaN passes `value <= 0`, and infinity is not a usable socket timeout.
+    with pytest.raises(ValueError, match="finite"):
+        resolve_request_timeouts(value)
+    with pytest.raises(ValueError, match="finite"):
+        GrowthBook(http_read_timeout=value)
+    with pytest.raises(ValueError, match="finite"):
+        GrowthBookClient(Options(http_connect_timeout=value))
 
 
 def test_invalid_timeout_fails_at_construction():
@@ -281,3 +302,13 @@ def test_request_timeout_is_the_last_constructor_parameter():
     params = list(inspect.signature(GrowthBook.__init__).parameters)
     assert params[-1] == "request_timeout"
     assert params.index("http_connect_timeout") == params.index("forcedVariations") + 1
+
+
+def test_options_request_timeout_is_the_last_field():
+    # Options is a positional dataclass: inserting the field mid-list shifted
+    # http_connect_timeout, http_read_timeout, event_logger and the rest.
+    names = [f.name for f in dataclasses.fields(Options)]
+    assert names[-1] == "request_timeout"
+    assert names.index("http_connect_timeout") == names.index("tracking_plugins") + 1
+    assert names.index("http_read_timeout") == names.index("http_connect_timeout") + 1
+    assert names.index("event_logger") == names.index("http_read_timeout") + 1
