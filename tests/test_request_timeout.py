@@ -12,9 +12,10 @@ import threading
 import time
 from unittest.mock import MagicMock, patch
 
+import aiohttp
 import pytest
 
-from growthbook import GrowthBook, FeatureRepository, feature_repo
+from growthbook import GrowthBook, GrowthBookClient, FeatureRepository, feature_repo
 from growthbook.common_types import (
     DEFAULT_REQUEST_TIMEOUT,
     Options,
@@ -54,21 +55,68 @@ def black_hole():
         conn.close()
 
 
-def test_fetch_is_bounded_by_default(black_hole):
+def test_fetch_is_bounded_by_configured_timeout(black_hole):
     repo = FeatureRepository()
     repo.request_timeout = 0.3
 
     done = threading.Event()
+    elapsed = []
 
     def fetch():
+        started = time.monotonic()
         try:
             repo._get(f"{black_hole}/api/features/k")
         except Exception:
             pass
+        elapsed.append(time.monotonic() - started)
         done.set()
 
     threading.Thread(target=fetch, daemon=True).start()
     assert done.wait(timeout=10), "the fetch never returned — timeout not applied"
+    assert elapsed[0] < 0.9, f"took {elapsed[0]:.2f}s for a 0.3s timeout"
+
+
+@pytest.mark.asyncio
+async def test_async_fetch_is_bounded_by_configured_timeout(black_hole):
+    repo = FeatureRepository()
+    repo.request_timeout = 0.3
+    started = time.monotonic()
+    # The async fetch logs and swallows the timeout, returning no payload.
+    assert await repo._fetch_and_decode_async(black_hole, "k") is None
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.9, f"took {elapsed:.2f}s for a 0.3s timeout"
+
+
+def test_async_opt_out_keeps_aiohttp_default_bound():
+    # None used to produce ClientTimeout() with no limit at all, although the
+    # upgrade note promises the old async behavior (aiohttp's 300s default).
+    repo = FeatureRepository()
+    repo.request_timeout = None
+    assert repo._client_timeout() == aiohttp.client.DEFAULT_TIMEOUT
+
+
+_DEFAULT = aiohttp.client.DEFAULT_TIMEOUT
+
+
+@pytest.mark.parametrize(
+    "connect, read, expected",
+    [
+        # One phase opted out: its aiohttp default may be None (sock_read
+        # always is), so the overall limit must stay as the backstop.
+        (2, None, (_DEFAULT.total, 2, _DEFAULT.sock_read)),
+        (None, 3, (_DEFAULT.total, _DEFAULT.sock_connect, 3)),
+        # Both bounded: total is dropped so a large payload isn't cut.
+        (2, 3, (None, 2, 3)),
+    ],
+)
+def test_async_timeout_per_phase(connect, read, expected):
+    repo = FeatureRepository()
+    repo.request_timeout = None
+    repo.http_connect_timeout = connect
+    repo.http_read_timeout = read
+    timeout = repo._client_timeout()
+    assert (timeout.total, timeout.sock_connect, timeout.sock_read) == expected
 
 
 def test_default_is_finite():
@@ -106,6 +154,38 @@ def test_invalid_timeout_fails_at_construction():
         GrowthBook(request_timeout=0)
 
 
+def test_invalid_timeout_fails_before_any_side_effect():
+    # Validation used to run after plugins started and after the instance had
+    # registered its callback on the shared repository.
+    callbacks = list(feature_repo._feature_update_callbacks)
+    with patch.object(GrowthBook, "_initialize_plugins") as init_plugins:
+        with pytest.raises(ValueError):
+            GrowthBook(client_key="k", request_timeout=0)
+    init_plugins.assert_not_called()
+    assert feature_repo._feature_update_callbacks == callbacks
+
+
+def test_invalid_async_options_fail_at_construction():
+    # Raised inside the first fetch before, where it was swallowed and the
+    # client ran without features.
+    with pytest.raises(ValueError, match="request_timeout"):
+        GrowthBookClient(Options(request_timeout=0))
+    with pytest.raises(ValueError, match="http_read_timeout"):
+        GrowthBookClient({"http_read_timeout": -1})
+
+
+def test_invalid_shared_repo_timeout_is_named_as_such():
+    old = feature_repo.request_timeout
+    feature_repo.request_timeout = 0
+    try:
+        with pytest.raises(ValueError, match=r"^feature_repo\.request_timeout"):
+            GrowthBook()
+        # An instance that sets its own value doesn't inherit the bad one.
+        GrowthBook(request_timeout=1)
+    finally:
+        feature_repo.request_timeout = old
+
+
 def test_timed_out_get_is_not_retried(black_hole):
     # urllib3's default Retry(3) re-sent the GET after each timeout, so the
     # real bound was about 4x the configured one.
@@ -133,6 +213,19 @@ def test_injected_pool_is_kept_and_gets_the_timeout():
     for call in injected.request.call_args_list:
         assert call.kwargs["timeout"].connect_timeout == 3
         assert call.kwargs["timeout"].read_timeout == 3
+        # Its owner's retry policy is kept, not overridden per request.
+        assert "retries" not in call.kwargs
+
+
+def test_replaced_own_pool_is_released():
+    repo = FeatureRepository()
+    own = repo._pool()
+    with patch.object(own, "clear") as clear:
+        injected = MagicMock()
+        repo.http = injected
+        assert repo._pool() is injected
+    clear.assert_called_once()
+    assert repo._own_http is None
 
 
 def test_constructor_does_not_touch_the_shared_repo():

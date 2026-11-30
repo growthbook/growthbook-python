@@ -45,6 +45,7 @@ from .common_types import (
     Experiment,
     DEFAULT_REQUEST_TIMEOUT,
     build_remote_eval_payload,
+    resolve_request_timeouts,
     features_from_dict,
     features_to_dicts,
     snapshot_user_context,
@@ -651,6 +652,14 @@ class GrowthBookClient:
             options if isinstance(options, Options)
             else Options(**options) if options
             else Options()
+        )
+        # Fail fast, like the sync constructor: otherwise a bad value only
+        # raises inside the first fetch, where the fetch's error handling
+        # swallows it and the client silently runs without features.
+        resolve_request_timeouts(
+            self.options.request_timeout,
+            self.options.http_connect_timeout,
+            self.options.http_read_timeout,
         )
 
         if self.options.remote_eval:

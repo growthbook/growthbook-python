@@ -409,6 +409,8 @@ class FeatureRepository(object):
     def __init__(self) -> None:
         self.cache: AbstractFeatureCache = InMemoryFeatureCache()
         self.http: Optional[PoolManager] = None
+        # The pool _pool() created, as opposed to one assigned from outside.
+        self._own_http: Optional[PoolManager] = None
         # Process-wide defaults, used when no GrowthBook instance has set its
         # own timeouts for the current call (see `_request_timeouts`).
         self.request_timeout: Optional[float] = DEFAULT_REQUEST_TIMEOUT
@@ -555,13 +557,26 @@ class FeatureRepository(object):
         """The shared pool. Created once, and never replaced: a pool assigned
         from outside (a ProxyManager for a corporate proxy, a custom CA bundle)
         is kept. Timeouts are applied per request instead."""
+        if self._own_http is not None and self.http is not self._own_http:
+            # Our pool was replaced from outside: close its idle keep-alive
+            # sockets and drop the reference so it can be collected.
+            self._own_http.clear()
+            self._own_http = None
         if self.http is None:
             self.http = PoolManager()
+            self._own_http = self.http
         return self.http
 
-    def _request_kwargs(self) -> Dict[str, Any]:
+    def _request_kwargs(self, pool: PoolManager) -> Dict[str, Any]:
         connect, read = self._timeouts()
-        return {"timeout": Timeout(connect=connect, read=read), "retries": _NO_RETRY}
+        kwargs: Dict[str, Any] = {"timeout": Timeout(connect=connect, read=read)}
+        # Retries are disabled only on our own pool. A pool assigned from
+        # outside keeps the retry policy its owner configured (a ProxyManager
+        # with backoff, say); overriding it per request would contradict
+        # keeping that pool as is.
+        if pool is self._own_http:
+            kwargs["retries"] = _NO_RETRY
+        return kwargs
 
     def _client_timeout(self) -> "aiohttp.ClientTimeout":
         """aiohttp equivalent of the sync timeouts.
@@ -571,12 +586,29 @@ class FeatureRepository(object):
         but neither configurable nor a sensible startup budget. aiohttp does
         not retry, so no retry policy is needed here."""
         connect, read = self._timeouts()
+        default = aiohttp.client.DEFAULT_TIMEOUT
+        if connect is None and read is None:
+            # Explicit opt-out (request_timeout=None): keep aiohttp's own
+            # bound, as before these options reached the async path, rather
+            # than a session with no limit at all.
+            return default
         # sock_read bounds the gap between bytes; total would also cover a
         # legitimately large payload, which is not what a timeout should cut.
-        return aiohttp.ClientTimeout(sock_connect=connect, sock_read=read)
+        # So total is dropped only when both phases are bounded. A phase opted
+        # out with None keeps aiohttp's default for it, and since that default
+        # can itself be None (sock_read, and sock_connect on older aiohttp),
+        # aiohttp's overall limit stays as the backstop.
+        both_bounded = connect is not None and read is not None
+        return aiohttp.ClientTimeout(
+            total=None if both_bounded else default.total,
+            connect=default.connect,
+            sock_connect=connect if connect is not None else default.sock_connect,
+            sock_read=read if read is not None else default.sock_read,
+        )
 
     def _get(self, url: str, headers: Optional[Dict[str, str]] = None) -> "BaseHTTPResponse":
-        return self._pool().request("GET", url, headers=headers or {}, **self._request_kwargs())
+        pool = self._pool()
+        return pool.request("GET", url, headers=headers or {}, **self._request_kwargs(pool))
     
     def _get_headers(self, client_key: str, existing_headers: Optional[Dict[str, str]] = None) -> Dict[str, str]:
         headers = existing_headers or {}
@@ -592,8 +624,9 @@ class FeatureRepository(object):
     # Perform the POST request (separate method for easy mocking)
     def _post(self, url: str, payload: Dict[str, Any], headers: Optional[Dict[str, str]] = None) -> "BaseHTTPResponse":
         body = json.dumps(payload).encode("utf-8")
-        return self._pool().request(
-            "POST", url, body=body, headers=headers or {}, **self._request_kwargs()
+        pool = self._pool()
+        return pool.request(
+            "POST", url, body=body, headers=headers or {}, **self._request_kwargs(pool)
         )
 
     def _fetch_and_decode_post(
@@ -1030,6 +1063,17 @@ class GrowthBook(object):
         # feature_repo.request_timeout (DEFAULT_REQUEST_TIMEOUT unless changed).
         request_timeout: Union[float, None, _Unset] = UNSET,
     ) -> None:
+        # Kept on the instance, never written to the shared feature_repo: the
+        # last constructed instance must not reset every other one. Applied
+        # per call via `_timeout_scope`. Validated first, before any side
+        # effect (feature-update callback registration, plugin startup, a
+        # constructor-time fetch), so a bad value fails fast and leaves
+        # nothing running behind it.
+        self._request_timeout = request_timeout
+        self._http_connect_timeout = http_connect_timeout
+        self._http_read_timeout = http_read_timeout
+        self._resolve_timeouts()
+
         remote_eval = remote_eval or remoteEval
         self._remote_group_ids = remote_group_ids if remote_group_ids is not None else remoteGroupIds
         saved_groups = saved_groups if saved_groups is not None else savedGroups
@@ -1147,16 +1191,6 @@ class GrowthBook(object):
 
         self._initialize_plugins()
 
-        # Kept on the instance, never written to the shared feature_repo: the
-        # last constructed instance must not reset every other one. Applied
-        # per call via `_timeout_scope`. Set before any load below so a
-        # constructor-time fetch uses them, and validated here so a bad value
-        # fails fast instead of at first request.
-        self._request_timeout = request_timeout
-        self._http_connect_timeout = http_connect_timeout
-        self._http_read_timeout = http_read_timeout
-        self._resolve_timeouts()
-
         if self._streaming:
             self.load_features()
             self.start_auto_refresh()
@@ -1173,22 +1207,33 @@ class GrowthBook(object):
             # before the first eval. Matches the JS SDK init() behavior.
             self.load_features()
 
-
     def _resolve_timeouts(self) -> Tuple[Optional[float], Optional[float]]:
         """This instance's (connect, read) seconds. Whatever it didn't set
         falls back, field by field, to the shared repository's attributes, so
         configuring feature_repo directly still works."""
+        own_request_timeout = (
+            None if isinstance(self._request_timeout, _Unset) else self._request_timeout
+        )
+        # This instance's own arguments first, so their errors name them.
+        resolve_request_timeouts(
+            own_request_timeout, self._http_connect_timeout, self._http_read_timeout
+        )
         request_timeout = (
             feature_repo.request_timeout if isinstance(self._request_timeout, _Unset)
             else self._request_timeout
         )
-        return resolve_request_timeouts(
-            request_timeout,
-            self._http_connect_timeout if self._http_connect_timeout is not None
-            else feature_repo.http_connect_timeout,
-            self._http_read_timeout if self._http_read_timeout is not None
-            else feature_repo.http_read_timeout,
-        )
+        try:
+            return resolve_request_timeouts(
+                request_timeout,
+                self._http_connect_timeout if self._http_connect_timeout is not None
+                else feature_repo.http_connect_timeout,
+                self._http_read_timeout if self._http_read_timeout is not None
+                else feature_repo.http_read_timeout,
+            )
+        except ValueError as e:
+            # Only an inherited value can still be invalid here: point at the
+            # shared repository instead of an argument the caller never passed.
+            raise ValueError(f"feature_repo.{e}") from e
 
     @contextmanager
     def _timeout_scope(self) -> Iterator[None]:
