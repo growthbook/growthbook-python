@@ -44,6 +44,7 @@ from .common_types import (
     DEFAULT_MAX_FETCH_RETRIES,
     DEFAULT_FETCH_RETRY_MAX_DELAY,
     fetch_retry_delay,
+    is_retryable_status,
     log_fetch_retry,
     log_fetch_retries_exhausted,
     validate_fetch_retry_options,
@@ -66,6 +67,7 @@ from aiohttp.client_exceptions import ClientConnectorError, ClientResponseError,
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives import padding
 from urllib3 import PoolManager, Timeout
+from urllib3 import exceptions as urllib3_exceptions
 from urllib3.util.retry import Retry
 
 if TYPE_CHECKING:
@@ -400,6 +402,18 @@ _request_timeouts: "contextvars.ContextVar[Optional[Tuple[Optional[float], Optio
     contextvars.ContextVar("growthbook_request_timeouts", default=None)
 )
 
+# Whether the last failed fetch in this thread or asyncio task is worth
+# retrying: True for connection errors, timeouts, 429 and 5xx, False for other
+# 4xx, an unusable body or a decryption failure. Set by the fetch helpers,
+# reset by each load_features call; None means the failure wasn't classified.
+_fetch_failure_retryable: "contextvars.ContextVar[Optional[bool]]" = (
+    contextvars.ContextVar("growthbook_fetch_failure_retryable", default=None)
+)
+
+# Network-level failures of a sync request: a refused or reset connection, a
+# DNS failure, a timeout. All transient, so worth a retry.
+_TRANSIENT_REQUEST_ERRORS = (urllib3_exceptions.HTTPError, OSError)
+
 # urllib3's default Retry(3) re-sends a GET that timed out, so the real bound
 # was about (1 + retries) x the timeout. Connection, read and status failures
 # are not retried — the SDK already falls back to cache or an inline payload —
@@ -429,6 +443,15 @@ class FeatureRepository(object):
         self._refresh_thread: Optional[threading.Thread] = None
         self._refresh_stop_event = threading.Event()
         self._refresh_lock = threading.Lock()
+
+        # Retries of a failed fetch: at most one loop per (api_host,
+        # client_key), shared by every instance on that key. Per instance, an
+        # outage multiplied load by the number of instances (one per request
+        # is a common server pattern). Success reaches instances through the
+        # feature-update callbacks, so a loop holds no instance alive.
+        self._fetch_retry_threads: Dict[Tuple[str, str], threading.Thread] = {}
+        self._fetch_retry_stop = threading.Event()
+        self._fetch_retry_lock = threading.Lock()
         
         # ETag cache for bandwidth optimization
         # Using OrderedDict for LRU cache (max 100 entries)
@@ -455,6 +478,24 @@ class FeatureRepository(object):
         if callback in self._feature_update_callbacks:
             self._feature_update_callbacks.remove(callback)
 
+    @staticmethod
+    def _note_fetch_failure(retryable: Optional[bool]) -> None:
+        _fetch_failure_retryable.set(retryable)
+
+    @staticmethod
+    def _clear_fetch_failure() -> None:
+        """Forget the previous failure kind. Callers that read it do this
+        before loading, so a load that never classifies (an overridden or
+        mocked repository) can't report an earlier load's failure."""
+        _fetch_failure_retryable.set(None)
+
+    @staticmethod
+    def _last_fetch_failure_retryable() -> bool:
+        """Whether the last failed load_features call in this thread or task
+        failed in a way worth retrying (connection error, timeout, 429, 5xx).
+        An unclassified failure counts as retryable; retries are bounded."""
+        return _fetch_failure_retryable.get() is not False
+
     def _notify_feature_update_callbacks(self, features_data: Dict[str, Any]) -> None:
         """Notify all registered callbacks about feature updates"""
         for callback in self._feature_update_callbacks:
@@ -478,6 +519,7 @@ class FeatureRepository(object):
         if not client_key:
             raise ValueError("Must specify `client_key` to refresh features")
 
+        _fetch_failure_retryable.set(None)
         key = self._compute_cache_key(api_host, client_key, remote_eval, payload, cache_key_attributes)
 
         # `force_refresh=True` bypasses the cache lookup so SSE invalidation
@@ -488,6 +530,7 @@ class FeatureRepository(object):
             if remote_eval:
                 if payload is None:
                     logger.error("Payload is required for remote-eval POST request")
+                    self._note_fetch_failure(False)
                     return None
                 # Remote-eval responses are not encrypted (server is trusted).
                 res = self._fetch_and_decode_post(api_host, client_key, payload)
@@ -516,6 +559,7 @@ class FeatureRepository(object):
         cache_key_attributes: Optional[List[str]] = None,
         force_refresh: bool = False,
     ) -> Optional[Dict[str, Any]]:
+        _fetch_failure_retryable.set(None)
         key = self._compute_cache_key(api_host, client_key, remote_eval, payload, cache_key_attributes)
 
         cached = None if force_refresh else self.cache.get(key)
@@ -523,6 +567,7 @@ class FeatureRepository(object):
             if remote_eval:
                 if payload is None:
                     logger.error("Payload is required for remote-eval POST request")
+                    self._note_fetch_failure(False)
                     return None
                 res = await self._fetch_and_decode_post_async(api_host, client_key, payload)
             else:
@@ -649,13 +694,19 @@ class FeatureRepository(object):
         try:
             r = self._post(url, payload, headers)
             if r.status >= 400:
+                self._note_fetch_failure(is_retryable_status(r.status))
                 logger.warning(
                     "Failed to fetch features (remote eval), received status code %d", r.status
                 )
                 return None
             decoded: Dict[str, Any] = json.loads(r.data.decode("utf-8"))
             return decoded
+        except _TRANSIENT_REQUEST_ERRORS as e:
+            self._note_fetch_failure(True)
+            logger.warning(f"HTTP request failed (remote eval): {e}")
+            return None
         except Exception as e:
+            self._note_fetch_failure(False)
             logger.warning(f"Failed to decode remote-eval response: {e}")
             return None
 
@@ -670,6 +721,7 @@ class FeatureRepository(object):
             async with aiohttp.ClientSession(timeout=self._client_timeout()) as session:
                 async with session.post(url, json=payload, headers=headers) as response:
                     if response.status >= 400:
+                        self._note_fetch_failure(is_retryable_status(response.status))
                         logger.warning(
                             "Failed to fetch features (remote eval), received status code %d",
                             response.status,
@@ -677,10 +729,17 @@ class FeatureRepository(object):
                         return None
                     decoded: Dict[str, Any] = await response.json()
                     return decoded
-        except aiohttp.ClientError as e:
+        except aiohttp.ClientResponseError as e:
+            # Raised for a response, e.g. an unexpected content type on a 200.
+            self._note_fetch_failure(is_retryable_status(e.status))
+            logger.warning(f"Failed to decode remote-eval response: {e}")
+            return None
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            self._note_fetch_failure(True)
             logger.warning(f"HTTP request failed (remote eval): {e}")
             return None
         except Exception as e:
+            self._note_fetch_failure(False)
             logger.warning(f"Failed to decode remote-eval response: {e}")
             return None
 
@@ -713,9 +772,11 @@ class FeatureRepository(object):
                     return cached_data
                 else:
                     logger.warning("Received 304 but no cached data available")
+                    self._note_fetch_failure(False)
                     return None
             
             if r.status >= 400:
+                self._note_fetch_failure(is_retryable_status(r.status))
                 logger.warning(
                     "Failed to fetch features, received status code %d", r.status
                 )
@@ -741,7 +802,12 @@ class FeatureRepository(object):
                 logger.debug("No ETag header in response")
             
             return decoded
+        except _TRANSIENT_REQUEST_ERRORS as e:
+            self._note_fetch_failure(True)
+            logger.warning(f"HTTP request failed: {e}")
+            return None
         except Exception as e:
+            self._note_fetch_failure(False)
             logger.error(f"Failed to decode feature JSON from GrowthBook API: {e}")
             return None
 
@@ -774,9 +840,11 @@ class FeatureRepository(object):
                             return cached_data
                         else:
                             logger.warning("[Async] Received 304 but no cached data available")
+                            self._note_fetch_failure(False)
                             return None
                     
                     if response.status >= 400:
+                        self._note_fetch_failure(is_retryable_status(response.status))
                         logger.warning("Failed to fetch features, received status code %d", response.status)
                         return None
                     
@@ -800,10 +868,17 @@ class FeatureRepository(object):
                         logger.debug("[Async] No ETag header in response")
                     
                     return decoded
-        except aiohttp.ClientError as e:
+        except aiohttp.ClientResponseError as e:
+            # Raised for a response, e.g. an unexpected content type on a 200.
+            self._note_fetch_failure(is_retryable_status(e.status))
+            logger.error(f"Failed to decode feature JSON from GrowthBook API: {e}")
+            return None
+        except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+            self._note_fetch_failure(True)
             logger.warning(f"HTTP request failed: {e}")
             return None
         except Exception as e:
+            self._note_fetch_failure(False)
             logger.error(f"Failed to decode feature JSON from GrowthBook API: {e}")
             return None
         
@@ -880,10 +955,13 @@ class FeatureRepository(object):
     ) -> Optional[Dict[str, Any]]:
         decoded = self._fetch_and_decode(api_host, client_key)
         if not decoded:
+            if decoded is not None:
+                self._note_fetch_failure(False)  # an empty body
             return None
 
         data = self.decrypt_response(decoded, decryption_key)
-
+        if data is None:
+            self._note_fetch_failure(False)  # undecryptable; retrying won't help
         return data
 
     async def _fetch_features_async(
@@ -891,10 +969,13 @@ class FeatureRepository(object):
     ) -> Optional[Dict[str, Any]]:
         decoded = await self._fetch_and_decode_async(api_host, client_key)
         if not decoded:
+            if decoded is not None:
+                self._note_fetch_failure(False)  # an empty body
             return None
 
         data = self.decrypt_response(decoded, decryption_key)
-
+        if data is None:
+            self._note_fetch_failure(False)  # undecryptable; retrying won't help
         return data
 
 
@@ -968,6 +1049,94 @@ class FeatureRepository(object):
                 self._refresh_thread.join(timeout=1.0)  # Wait up to 1 second
                 self._refresh_thread = None
                 logger.debug("Stopped background refresh task")
+
+    def _schedule_fetch_retry(
+        self,
+        api_host: str,
+        client_key: str,
+        decryption_key: str,
+        ttl: int,
+        max_retries: int,
+        max_delay: float,
+    ) -> None:
+        """Retry a failed feature fetch in the background, unless disabled or
+        a loop for this key is already running (whichever instance started
+        it, its settings apply). The loop runs in a copy of the caller's
+        context, so the caller's request timeouts apply to its requests."""
+        if max_retries <= 0 or not client_key:
+            return
+        key = (api_host, client_key)
+        with self._fetch_retry_lock:
+            running = self._fetch_retry_threads.get(key)
+            if running is not None and running.is_alive():
+                return
+            ctx = contextvars.copy_context()
+            thread = threading.Thread(
+                target=ctx.run,
+                args=(
+                    self._fetch_retry_worker,
+                    api_host, client_key, decryption_key, ttl, max_retries, max_delay,
+                    self._fetch_retry_stop,
+                ),
+                name="growthbook-fetch-retry",
+                daemon=True,
+            )
+            self._fetch_retry_threads[key] = thread
+            thread.start()
+
+    def _fetch_retry_worker(
+        self,
+        api_host: str,
+        client_key: str,
+        decryption_key: str,
+        ttl: int,
+        total: int,
+        max_delay: float,
+        stop: threading.Event,
+    ) -> None:
+        for attempt in range(1, total + 1):
+            delay = fetch_retry_delay(attempt, max_delay)
+            log_fetch_retry(attempt, total, delay)
+            if stop.wait(delay):
+                return
+            if not self._feature_update_callbacks:
+                # Every instance that could receive the result is destroyed.
+                logger.debug("No instance left to receive features; stopping fetch retries.")
+                return
+            self._clear_fetch_failure()
+            try:
+                # On success load_features caches the payload and notifies the
+                # feature-update callbacks, which is how instances receive it.
+                response = self.load_features(
+                    api_host, client_key, decryption_key, ttl, force_refresh=True
+                )
+            except Exception as e:
+                # Raised rather than returned: a configuration error such as a
+                # missing decryption key, which another attempt won't fix.
+                logger.warning(f"Feature fetch retry {attempt}/{total} raised: {e}")
+                return
+            if response is not None:
+                logger.info("Feature fetch succeeded on retry attempt %d/%d.", attempt, total)
+                return
+            if not self._last_fetch_failure_retryable():
+                logger.warning(
+                    "Feature fetch failed with an error that won't resolve on its own; "
+                    "not retrying."
+                )
+                return
+        log_fetch_retries_exhausted(total)
+
+    def stop_fetch_retries(self) -> None:
+        """Stop every pending fetch retry loop. GrowthBook.destroy() doesn't:
+        a loop is shared by the instances on its key, and a destroyed
+        instance no longer receives its result anyway."""
+        with self._fetch_retry_lock:
+            self._fetch_retry_stop.set()
+            threads = list(self._fetch_retry_threads.values())
+            self._fetch_retry_threads.clear()
+            self._fetch_retry_stop = threading.Event()
+        for thread in threads:
+            thread.join(timeout=1.0)
 
     @staticmethod
     def _get_features_url(api_host: str, client_key: str) -> str:
@@ -1093,10 +1262,7 @@ class GrowthBook(object):
         validate_fetch_retry_options(max_fetch_retries, fetch_retry_max_delay)
         self._max_fetch_retries = max_fetch_retries
         self._fetch_retry_max_delay = fetch_retry_max_delay
-        self._fetch_retry_thread: Optional[threading.Thread] = None
-        self._fetch_retry_lock = threading.Lock()
-        # Set by destroy(); stops a pending retry and prevents new ones.
-        self._fetch_retry_stop = threading.Event()
+        self._destroyed = False
 
         remote_eval = remote_eval or remoteEval
         self._remote_group_ids = remote_group_ids if remote_group_ids is not None else remoteGroupIds
@@ -1337,12 +1503,13 @@ class GrowthBook(object):
         if response is not None:
             self._ingest_payload(response)
         elif retry_on_failure:
-            self._schedule_fetch_retry(force_refresh)
+            self._schedule_fetch_retry()
 
     def _fetch_once(self, force_refresh: bool) -> Optional[Dict[str, Any]]:
         """One fetch through the shared repository. None means it failed and
         there was no usable cache entry either."""
         payload = self._remote_eval_payload() if self._remoteEval else None
+        FeatureRepository._clear_fetch_failure()
         with self._timeout_scope():
             return feature_repo.load_features(
                 self._api_host,
@@ -1355,49 +1522,35 @@ class GrowthBook(object):
                 force_refresh=force_refresh,
             )
 
-    def _schedule_fetch_retry(self, force_refresh: bool) -> None:
-        """Start background retries of a failed fetch, unless disabled, already
-        running, or the instance is destroyed."""
-        if self._max_fetch_retries <= 0 or not self._client_key:
-            return
-        with self._fetch_retry_lock:
-            if self._fetch_retry_stop.is_set():
-                return
-            if self._fetch_retry_thread is not None and self._fetch_retry_thread.is_alive():
-                return
-            self._fetch_retry_thread = threading.Thread(
-                target=self._fetch_retry_worker,
-                args=(force_refresh,),
-                name="growthbook-fetch-retry",
-                daemon=True,
-            )
-            self._fetch_retry_thread.start()
+    def _schedule_fetch_retry(self) -> None:
+        """Hand a failed fetch to the shared retry loop for this key.
 
-    def _fetch_retry_worker(self, force_refresh: bool) -> None:
-        total = self._max_fetch_retries
-        for attempt in range(1, total + 1):
-            delay = fetch_retry_delay(attempt, self._fetch_retry_max_delay)
-            log_fetch_retry(attempt, total, delay)
-            if self._fetch_retry_stop.wait(delay):
-                return
-            try:
-                response = self._fetch_once(force_refresh)
-            except Exception as e:
-                logger.warning(f"Feature fetch retry {attempt}/{total} raised: {e}")
-                response = None
-            if self._fetch_retry_stop.is_set():
-                return
-            if response is not None:
-                self._ingest_payload(response)
-                logger.info("Feature fetch succeeded on retry attempt %d/%d.", attempt, total)
-                return
-        log_fetch_retries_exhausted(total)
+        Not in remote-eval mode: the response is per user, and the next
+        evaluation on a cache miss already fetches again. Not for a failure
+        that won't resolve on its own (a 4xx other than 429, an unusable body
+        or a decryption failure): retrying it only adds requests. Must run
+        right after the failed fetch, in the same thread or task, which is
+        where its failure kind is recorded."""
+        if self._destroyed or self._remoteEval or not self._client_key:
+            return
+        if not FeatureRepository._last_fetch_failure_retryable():
+            return
+        with self._timeout_scope():
+            feature_repo._schedule_fetch_retry(
+                self._api_host,
+                self._client_key,
+                self._decryption_key,
+                self._cache_ttl,
+                self._max_fetch_retries,
+                self._fetch_retry_max_delay,
+            )
 
     async def load_features_async(self, force_refresh: bool = False) -> None:
         if not self._client_key:
             raise ValueError("Must specify `client_key` to refresh features")
 
         payload = self._remote_eval_payload() if self._remoteEval else None
+        FeatureRepository._clear_fetch_failure()
         with self._timeout_scope():
             features = await feature_repo.load_features_async(
                 self._api_host,
@@ -1413,7 +1566,7 @@ class GrowthBook(object):
         if features is not None:
             self._ingest_payload(features)
         else:
-            self._schedule_fetch_retry(force_refresh)
+            self._schedule_fetch_retry()
 
     def _features_event_handler(self, features: str) -> None:
         decoded = json.loads(features)
@@ -1571,9 +1724,11 @@ class GrowthBook(object):
         """Gracefully destroy the GrowthBook instance"""
         logger.debug("Starting GrowthBook destroy process")
 
-        # Stop any pending fetch retry (it waits on this event) and refuse new
-        # ones, so a destroyed instance never ingests a late response.
-        self._fetch_retry_stop.set()
+        # A destroyed instance starts no new fetch retries. A loop already
+        # running is shared with other instances on the key and keeps going;
+        # this instance's feature-update callback is removed below, so it
+        # never ingests that loop's result.
+        self._destroyed = True
 
         try:
             # Clean up plugins

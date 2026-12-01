@@ -64,6 +64,13 @@ def validate_fetch_retry_options(max_retries: Any, max_delay: Any) -> None:
         )
 
 
+def is_retryable_status(status: int) -> bool:
+    """429 and 5xx are worth retrying. Any other 4xx (a wrong or revoked
+    client key, an unknown endpoint) gets the same answer next time, so
+    retrying it only adds requests and log lines."""
+    return status == 429 or status >= 500
+
+
 def fetch_retry_delay(attempt: int, max_delay: float) -> float:
     """Seconds to wait before retry number `attempt` (1-based): doubles from
     FETCH_RETRY_INITIAL_DELAY, capped at `max_delay`. Deterministic, so the
@@ -834,10 +841,6 @@ class Options:
     remote_eval: bool = False
     cache_key_attributes: Optional[List[str]] = None
     remote_eval_cache_size: int = 1000
-    # Background retries after a failed initial fetch (see
-    # DEFAULT_MAX_FETCH_RETRIES). 0 disables retrying.
-    max_fetch_retries: int = DEFAULT_MAX_FETCH_RETRIES
-    fetch_retry_max_delay: float = DEFAULT_FETCH_RETRY_MAX_DELAY
     # Opt-in sticky bucket prefetch cache for the async client. 0 (default)
     # disables caching: assignments are fetched per evaluation context,
     # matching the JS SDK's server-side GrowthBookClient. When > 0, fetched
@@ -855,6 +858,11 @@ class Options:
     # aiohttp's own limit); 0, a negative or a non-finite value is rejected at
     # construction rather than silently meaning "no timeout".
     request_timeout: Optional[float] = DEFAULT_REQUEST_TIMEOUT
+    # Also appended, after request_timeout, for the same reason.
+    # Background retries after a failed initial fetch (see
+    # DEFAULT_MAX_FETCH_RETRIES). 0 disables retrying.
+    max_fetch_retries: int = DEFAULT_MAX_FETCH_RETRIES
+    fetch_retry_max_delay: float = DEFAULT_FETCH_RETRY_MAX_DELAY
 
 
 @dataclass

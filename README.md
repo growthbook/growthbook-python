@@ -412,12 +412,29 @@ gb = GrowthBook(
 )
 ```
 
+**Only failures that can resolve on their own are retried:** connection
+errors, timeouts, 429 and 5xx. A 401, 403 or 404 (a wrong or revoked client
+key, a wrong `api_host`), a response that isn't a valid payload, or one that
+fails to decrypt is reported once and not retried, and a retry that hits one
+of these stops the loop.
+
+**One retry loop per client key.** All `GrowthBook` instances with the same
+`api_host` and `client_key` share one loop, so an outage doesn't multiply
+requests by the number of instances (e.g. one per web request). The first
+instance to fail starts it, with its settings; a success reaches every
+instance on the key. A destroyed instance doesn't receive the result, and the
+loop stops early once every instance has been destroyed.
+
 The async client takes the same two options in `Options`. There, a failed
 `initialize()` still returns `False`, and a later successful retry installs the
-features and starts refreshing. `preload_remote_eval()` retries in place
-instead, since its response belongs to one user. A refresh triggered by
-evaluating a feature (no SSE or background refresh configured) isn't retried
-in the background: the next evaluation tries again anyway.
+features and starts refreshing.
+
+**Not retried:** remote evaluation. Its responses are per user, so
+`preload_remote_eval()` and the sync remote-eval load make one attempt; on
+failure, evaluations fall back to defaults and fetch again on their own cache
+miss. Likewise a refresh triggered by evaluating a feature (no SSE or
+background refresh configured) isn't retried in the background: the next
+evaluation tries again anyway.
 
 #### Forcing a refresh
 

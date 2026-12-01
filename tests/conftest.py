@@ -11,6 +11,15 @@ def event_loop_policy():
     return asyncio.get_event_loop_policy()
 
 @pytest.fixture(autouse=True)
+def stop_fetch_retries():
+    """Fetch retry loops belong to the process-wide feature_repo and outlive
+    the instance that started them; stop them so one test's loop can't make
+    requests during the next."""
+    yield
+    from growthbook import feature_repo
+    feature_repo.stop_fetch_retries()
+
+@pytest.fixture(autouse=True)
 def reset_singleton():
     """Reset the EnhancedFeatureRepository singleton between tests"""
     # Let the test run first

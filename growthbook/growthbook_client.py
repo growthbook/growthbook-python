@@ -1167,20 +1167,26 @@ class GrowthBookClient:
             initial_features = await self._load_global_features(force_refresh=False)
             if not initial_features:
                 logger.error("Failed to load initial features")
-                self._start_init_retry()
+                # Read right after the failed load, in this task: that's where
+                # the repository recorded what kind of failure it was.
+                if FeatureRepository._last_fetch_failure_retryable():
+                    self._start_init_retry()
                 return False
 
             await self._finish_initialization(initial_features)
             return True
 
         except Exception as e:
+            # Not retried: the repository turns network failures into a None
+            # result, so what raises here is a configuration or programming
+            # error that another attempt won't fix.
             logger.error(f"Initialization failed: {str(e)}", exc_info=True)
             traceback.print_exc()
-            self._start_init_retry()
             return False
 
     async def _load_global_features(self, force_refresh: bool) -> Optional[Dict[str, Any]]:
         assert self._features_repository is not None
+        FeatureRepository._clear_fetch_failure()
         return await self._features_repository.load_features_async(
             self.options.api_host or "https://cdn.growthbook.io",
             self.options.client_key or "",
@@ -1222,11 +1228,18 @@ class GrowthBookClient:
             try:
                 features = await self._load_global_features(force_refresh=True)
             except Exception as e:
+                # A configuration error, as in initialize(): don't keep trying.
                 logger.warning(f"Feature fetch retry {attempt}/{total} raised: {e}")
-                features = None
+                return
             if features:
                 await self._finish_initialization(features)
                 logger.info("Feature fetch succeeded on retry attempt %d/%d.", attempt, total)
+                return
+            if features is None and not FeatureRepository._last_fetch_failure_retryable():
+                logger.warning(
+                    "Feature fetch failed with an error that won't resolve on its own; "
+                    "not retrying."
+                )
                 return
         log_fetch_retries_exhausted(total)
 
@@ -1263,9 +1276,9 @@ class GrowthBookClient:
 
     async def preload_remote_eval(self, user_context: UserContext) -> None:
         """Warm the remote-eval cache for this user context. No-op when
-        remote_eval is disabled. After this returns, subsequent eval_feature /
-        is_on / etc. calls for the same UserContext are cache hits and make no
-        network requests."""
+        remote_eval is disabled. If the request succeeds, subsequent
+        eval_feature / is_on / etc. calls for the same UserContext are cache
+        hits and make no network requests. A failed request is not retried."""
         if not self.options.remote_eval or not self._features_repository:
             return
         # Same call-time freeze as create_evaluation_context: the cache key is
@@ -1275,32 +1288,22 @@ class GrowthBookClient:
         # attributes' key.
         user_context = snapshot_user_context(user_context)
         payload = self._remote_eval_payload(user_context)
-        # Retried in place, with the same bounded backoff as the global
-        # payload: the response is per user, so a background retry would have
-        # nowhere to deliver it. This awaits up to the full schedule only when
-        # the endpoint keeps failing; evaluations' own fetches never retry.
-        total = self.options.max_fetch_retries
-        for attempt in range(total + 1):
-            if attempt:
-                delay = fetch_retry_delay(attempt, self.options.fetch_retry_max_delay)
-                log_fetch_retry(attempt, total, delay)
-                await asyncio.sleep(delay)
-            try:
-                response = await self._features_repository.fetch_remote_eval(
-                    self.options.api_host or "https://cdn.growthbook.io",
-                    self.options.client_key or "",
-                    payload,
-                    self.options.cache_key_attributes,
-                    cache_ttl=self.options.cache_ttl,
-                    stale_ttl=self.options.stale_ttl,
-                )
-            except Exception as e:
-                logger.warning(f"Remote eval preload failed: {e}")
-                response = None
-            if response is not None:
-                return
-        if total:
-            log_fetch_retries_exhausted(total)
+        # One attempt, not retried. Retrying in place made a remote-eval
+        # outage add the whole backoff schedule to every request that preloads,
+        # and a background retry per user would multiply load during the
+        # outage. On failure each evaluation falls back to defaults and
+        # fetches again on its own cache miss.
+        try:
+            await self._features_repository.fetch_remote_eval(
+                self.options.api_host or "https://cdn.growthbook.io",
+                self.options.client_key or "",
+                payload,
+                self.options.cache_key_attributes,
+                cache_ttl=self.options.cache_ttl,
+                stale_ttl=self.options.stale_ttl,
+            )
+        except Exception as e:
+            logger.warning(f"Remote eval preload failed: {e}")
 
     async def _feature_update_callback(self, features_data: Dict[str, Any]) -> None:
         """Handle feature updates and manage global context"""
