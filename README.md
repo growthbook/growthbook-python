@@ -328,7 +328,14 @@ payload to poll for.
 
 For the sync `GrowthBook` class the equivalent is
 `stale_while_revalidate=True` with `stale_ttl` as the interval; it already
-fetches directly rather than through the cache.
+fetches directly rather than through the cache. `stale_ttl` is validated the
+same way: an out-of-range value logs a warning and leaves the poller off.
+
+Instances on the same `api_host` and `client_key` share one poller. `destroy()`
+releases the instance's share, and the poller stops when the last instance
+using it is destroyed, so a per-request instance can be destroyed without
+stopping refreshes for a long-lived one on the same key.
+`feature_repo.stop_background_refresh()` is still a hard stop for everyone.
 
 ### Concurrency and Thread Safety
 

@@ -43,6 +43,7 @@ from .common_types import (
     features_from_dict,
     tracking_dedupe_key,
     tracking_user_context,
+    validate_polling_interval,
     validate_remote_eval_options,
 )
 
@@ -415,6 +416,11 @@ class FeatureRepository(object):
         # already running, regardless of which key it was polling for.
         self._refresh_threads: Dict[Tuple[str, str], threading.Thread] = {}
         self._refresh_stop_events: Dict[Tuple[str, str], threading.Event] = {}
+        # Every instance on a key shares its poller, so the poller counts its
+        # owners and stops when the last one releases it. Without the count,
+        # destroying a short-lived instance (one per request is the documented
+        # pattern) stopped refreshes for a long-lived instance on the same key.
+        self._refresh_owners: Dict[Tuple[str, str], int] = {}
         self._refresh_lock = threading.Lock()
         
         # ETag cache for bandwidth optimization
@@ -835,28 +841,84 @@ class FeatureRepository(object):
             self.sse_client.disconnect(timeout=timeout)
             self.sse_client = None
     
-    def start_background_refresh(self, api_host: str, client_key: str, decryption_key: str, ttl: int = 600, refresh_interval: int = 300) -> None:
+    def start_background_refresh(self, api_host: str, client_key: str, decryption_key: str, ttl: int = 600, refresh_interval: float = 300) -> None:
         """Start periodic background refresh task"""
+        self._acquire_background_refresh(api_host, client_key, decryption_key, ttl, refresh_interval)
 
+    def _acquire_background_refresh(
+        self,
+        api_host: str,
+        client_key: str,
+        decryption_key: str,
+        ttl: int,
+        refresh_interval: float,
+    ) -> Optional[threading.Event]:
+        """Start the poller for this key, or join the one already running.
+
+        Returns a lease for `_release_background_refresh`, or None when no
+        poller was started because the interval is invalid. The lease is the
+        poller's stop event, so a lease taken on a poller that has since been
+        stopped (and maybe replaced) can't release the replacement."""
         if not client_key:
             raise ValueError("Must specify `client_key` to refresh features")
+
+        # Event.wait() returns immediately on a non-positive delay, so an
+        # unchecked interval of 0 or below is a tight request loop.
+        interval = validate_polling_interval(refresh_interval, "refresh_interval")
+        if interval is None:
+            return None
 
         poller_key = (api_host, client_key)
 
         with self._refresh_lock:
-            if poller_key in self._refresh_threads:
-                return  # Already polling for this key
+            stop_event = self._refresh_stop_events.get(poller_key)
+            if stop_event is not None:
+                # Already polling for this key
+                self._refresh_owners[poller_key] = self._refresh_owners.get(poller_key, 0) + 1
+                return stop_event
 
             stop_event = threading.Event()
             self._refresh_stop_events[poller_key] = stop_event
+            self._refresh_owners[poller_key] = 1
             thread = threading.Thread(
                 target=self._background_refresh_worker,
-                args=(api_host, client_key, decryption_key, ttl, refresh_interval, stop_event),
+                args=(api_host, client_key, decryption_key, ttl, interval, stop_event),
                 daemon=True
             )
             self._refresh_threads[poller_key] = thread
             thread.start()
             logger.debug("Started background refresh task for %s", client_key)
+            return stop_event
+
+    def _release_background_refresh(
+        self, api_host: str, client_key: str, lease: threading.Event
+    ) -> None:
+        """Drop one owner of the poller; stop it when no owners are left."""
+        poller_key = (api_host, client_key)
+        with self._refresh_lock:
+            if self._refresh_stop_events.get(poller_key) is not lease:
+                return  # That poller was already stopped explicitly
+            owners = self._refresh_owners.get(poller_key, 1) - 1
+            if owners > 0:
+                self._refresh_owners[poller_key] = owners
+                return
+            thread = self._pop_poller(poller_key)
+        self._join_poller(poller_key, thread)
+
+    def _pop_poller(self, poller_key: Tuple[str, str]) -> Optional[threading.Thread]:
+        # Caller holds _refresh_lock.
+        self._refresh_owners.pop(poller_key, None)
+        event = self._refresh_stop_events.pop(poller_key, None)
+        if event is not None:
+            event.set()
+        return self._refresh_threads.pop(poller_key, None)
+
+    @staticmethod
+    def _join_poller(poller_key: Tuple[str, str], thread: Optional[threading.Thread]) -> None:
+        # Outside the lock, so a stop doesn't block other keys for up to a second.
+        if thread is not None:
+            thread.join(timeout=1.0)  # Wait up to 1 second
+            logger.debug("Stopped background refresh task for %s", poller_key[1])
     
     def _background_refresh_worker(
         self,
@@ -864,7 +926,7 @@ class FeatureRepository(object):
         client_key: str,
         decryption_key: str,
         ttl: int,
-        refresh_interval: int,
+        refresh_interval: float,
         stop_event: threading.Event,
     ) -> None:
         """Worker method for periodic background refresh"""
@@ -900,26 +962,22 @@ class FeatureRepository(object):
     def stop_background_refresh(
         self, api_host: Optional[str] = None, client_key: Optional[str] = None
     ) -> None:
-        """Stop background refresh.
+        """Stop background refresh, whoever else is using it.
 
-        With no arguments every poller is stopped (the historical behavior, and
-        what `destroy()` on the last instance wants). Pass api_host/client_key
-        to stop only that connection's poller, leaving other SDK connections in
-        the same process running."""
+        With no arguments every poller is stopped (the historical behavior).
+        Pass api_host/client_key to stop only that connection's poller, leaving
+        other SDK connections in the same process running. This is a hard stop:
+        `GrowthBook.destroy()` doesn't call it, it releases its share of the
+        poller instead, so other instances on the same key keep refreshing."""
         with self._refresh_lock:
             if api_host is not None and client_key is not None:
                 keys = [(api_host, client_key)]
             else:
                 keys = list(self._refresh_threads)
+            stopped = [(key, self._pop_poller(key)) for key in keys]
 
-            for key in keys:
-                event = self._refresh_stop_events.pop(key, None)
-                if event is not None:
-                    event.set()
-                thread = self._refresh_threads.pop(key, None)
-                if thread is not None:
-                    thread.join(timeout=1.0)  # Wait up to 1 second
-                    logger.debug("Stopped background refresh task for %s", key[1])
+        for key, thread in stopped:
+            self._join_poller(key, thread)
 
     @staticmethod
     def _get_features_url(api_host: str, client_key: str) -> str:
@@ -1074,6 +1132,8 @@ class GrowthBook(object):
         self._streaming_timeout = streaming_connection_timeout
         self._stale_while_revalidate = stale_while_revalidate
         self._stale_ttl = stale_ttl
+        # This instance's share of the key's background poller, if it holds one.
+        self._refresh_lease: Optional[threading.Event] = None
 
         # Deprecated args
         self._user = user if user is not None else {}
@@ -1143,10 +1203,13 @@ class GrowthBook(object):
         elif self._stale_while_revalidate:
             # Start background refresh task for stale-while-revalidate
             self.load_features()  # Initial load
-            feature_repo.start_background_refresh(
-                self._api_host, self._client_key, self._decryption_key,
-                self._cache_ttl, self._stale_ttl
-            )
+            # stale_ttl is the poll interval here; an invalid one is reported
+            # and leaves the poller off rather than spinning on Event.wait(<=0).
+            if validate_polling_interval(self._stale_ttl, "stale_ttl") is not None:
+                self._refresh_lease = feature_repo._acquire_background_refresh(
+                    self._api_host, self._client_key, self._decryption_key,
+                    self._cache_ttl, self._stale_ttl
+                )
         elif self._remoteEval:
             # Initial POST to /api/eval/{client_key} so features are populated
             # before the first eval. Matches the JS SDK init() behavior.
@@ -1422,11 +1485,12 @@ class GrowthBook(object):
             logger.warning(f"Error stopping auto refresh during destroy: {e}")
         
         try:
-            # Stop background refresh operations. Scoped to this instance's
-            # connection so destroying one GrowthBook doesn't stop another
-            # instance's poller for a different key.
-            if self._stale_while_revalidate and self._client_key:
-                feature_repo.stop_background_refresh(self._api_host, self._client_key)
+            # Release this instance's share of the key's poller. It only stops
+            # once no other instance on the same key still uses it, and taking
+            # the lease first makes a second destroy() a no-op.
+            lease, self._refresh_lease = self._refresh_lease, None
+            if lease is not None:
+                feature_repo._release_background_refresh(self._api_host, self._client_key, lease)
         except Exception as e:
             logger.warning(f"Error stopping background refresh during destroy: {e}")
         

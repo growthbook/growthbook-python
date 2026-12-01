@@ -2143,6 +2143,125 @@ def test_stopping_one_poller_leaves_the_others_running():
     assert feature_repo._refresh_threads == {}
 
 
+SWR_HOST = "https://cdn.growthbook.io"
+SWR_PAYLOAD = {"features": {}, "savedGroups": {}}
+
+
+def _swr_instance(client_key="shared-key", **kwargs):
+    return GrowthBook(api_host=SWR_HOST, client_key=client_key, stale_while_revalidate=True, **kwargs)
+
+
+def test_destroying_one_instance_keeps_the_shared_poller_for_the_others(mocker):
+    # One instance per request plus a long-lived one on the same key is the
+    # documented pattern; destroying the short-lived one used to stop the
+    # poller they share.
+    mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    poller_key = (SWR_HOST, "shared-key")
+    try:
+        long_lived = _swr_instance()
+        poller = feature_repo._refresh_threads[poller_key]
+        per_request = _swr_instance()
+
+        per_request.destroy()
+
+        assert feature_repo._refresh_threads.get(poller_key) is poller
+        assert poller.is_alive()
+
+        long_lived.destroy()
+
+        assert poller_key not in feature_repo._refresh_threads
+        assert not poller.is_alive()
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
+def test_destroy_twice_releases_the_poller_only_once(mocker):
+    mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    poller_key = (SWR_HOST, "shared-key")
+    try:
+        a = _swr_instance()
+        b = _swr_instance()
+
+        a.destroy()
+        a.destroy()
+
+        assert feature_repo._refresh_threads[poller_key].is_alive()
+        b.destroy()
+        assert poller_key not in feature_repo._refresh_threads
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
+def test_a_released_lease_cannot_stop_a_replacement_poller(mocker):
+    # After a hard stop a new poller may start on the same key. The instance
+    # that held a share of the old one must not stop the new one on destroy.
+    mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    poller_key = (SWR_HOST, "shared-key")
+    try:
+        old = _swr_instance()
+        feature_repo.stop_background_refresh()
+        new = _swr_instance()
+        replacement = feature_repo._refresh_threads[poller_key]
+
+        old.destroy()
+
+        assert feature_repo._refresh_threads.get(poller_key) is replacement
+        assert replacement.is_alive()
+        new.destroy()
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
+def test_direct_start_keeps_the_poller_past_instance_destroy(mocker):
+    # A caller that started the poller itself owns a share until it calls
+    # stop_background_refresh().
+    mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    poller_key = (SWR_HOST, "shared-key")
+    try:
+        feature_repo.start_background_refresh(SWR_HOST, "shared-key", "", 600, 300)
+        gb = _swr_instance()
+
+        gb.destroy()
+
+        assert feature_repo._refresh_threads[poller_key].is_alive()
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
+@pytest.mark.parametrize("stale_ttl", [-1, 0, 10 ** 9])
+def test_invalid_stale_ttl_does_not_start_a_poller(mocker, caplog, stale_ttl):
+    # stale_ttl is the sync poller's interval. Event.wait() returns at once on
+    # a non-positive delay, so -1 used to be a tight request loop.
+    fetch = mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    try:
+        with caplog.at_level("WARNING", logger="growthbook"):
+            gb = _swr_instance(stale_ttl=stale_ttl)
+        assert feature_repo._refresh_threads == {}
+        assert "stale_ttl" in caplog.text
+        assert fetch.call_count == 1  # the initial load only
+        gb.destroy()
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
+@pytest.mark.parametrize("interval", [-1, 0])
+def test_start_background_refresh_rejects_a_non_positive_interval(mocker, caplog, interval):
+    fetch = mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    try:
+        with caplog.at_level("WARNING", logger="growthbook"):
+            feature_repo.start_background_refresh(SWR_HOST, "shared-key", "", 600, interval)
+        assert feature_repo._refresh_threads == {}
+        assert "refresh_interval" in caplog.text
+        assert fetch.call_count == 0
+    finally:
+        feature_repo.stop_background_refresh()
+
+
 def test_background_refresh_backs_off_after_failures(mocker):
     # Without backoff an unreachable CDN is retried at the configured interval
     # forever. Waits are asserted on the stop event, which is what the worker

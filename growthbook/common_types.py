@@ -911,7 +911,9 @@ def build_remote_eval_payload(
 MAX_POLLING_INTERVAL_SECONDS = 60 * 60 * 24  # a day; longer is a unit mix-up
 
 
-def validate_polling_interval(interval: Optional[float]) -> Optional[float]:
+def validate_polling_interval(
+    interval: Optional[float], name: str = "polling_interval"
+) -> Optional[float]:
     """Return the interval to poll at, or None to leave polling off.
 
     Out-of-range values are rejected with a warning rather than clamped: a
@@ -922,15 +924,16 @@ def validate_polling_interval(interval: Optional[float]) -> Optional[float]:
     if interval is None:
         return None
     if not isinstance(interval, (int, float)) or isinstance(interval, bool):
-        logger.warning("Ignoring non-numeric polling_interval: %r", interval)
+        logger.warning("Ignoring non-numeric %s: %r", name, interval)
         return None
     if interval <= 0:
-        logger.warning("Ignoring non-positive polling_interval: %r", interval)
+        logger.warning("Ignoring non-positive %s: %r", name, interval)
         return None
     if interval > MAX_POLLING_INTERVAL_SECONDS:
         logger.warning(
-            "Ignoring polling_interval of %r seconds: longer than the %d second maximum "
+            "Ignoring %s of %r seconds: longer than the %d second maximum "
             "(the value is in seconds, not milliseconds)",
+            name,
             interval,
             MAX_POLLING_INTERVAL_SECONDS,
         )
