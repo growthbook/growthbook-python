@@ -599,6 +599,10 @@ is_enabled = gb.is_on("my-feature")  # -> Tracked automatically
 
 The tracking plugin provides batching, error handling, and works alongside your existing tracking callbacks. See the [plugin documentation](https://docs.growthbook.io/lib/python#tracking-plugins) for more details.
 
+One plugin object can be shared by several instances on the same client key,
+e.g. per-request instances sharing one batch. Each instance's `destroy()` drops
+only its own hook into the plugin, so the others keep reporting.
+
 #### Deferred Tracking
 
 When your server evaluates features but the analytics context lives on the client (server-side rendering, an API returning evaluated flags), buffer the exposures instead of tracking them server-side and forward them to a client SDK, which fires them through its own tracking callback.

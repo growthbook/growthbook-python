@@ -1385,6 +1385,9 @@ class GrowthBook(object):
             self._subscriptions.clear()
             self._tracked.clear()
             self._tracked_for_listeners.clear()
+            # Plugins' listeners are dropped here, by the instance that holds
+            # them, rather than in plugin.cleanup(): a plugin shared by several
+            # instances can't tell which one is being destroyed.
             self._tracking_listeners.clear()
             if self._deferred_buffer:
                 self._deferred_buffer.clear()

@@ -2265,15 +2265,42 @@ def test_tracking_plugin_and_constructor_callback_both_receive_once():
         patcher.stop()
 
 
-def test_tracking_plugin_cleanup_removes_its_listener():
+def test_destroying_one_instance_keeps_a_shared_tracking_plugin_reporting():
+    # Per-request instances may share one batching plugin. cleanup() can't tell
+    # which instance is being destroyed, so it used to unhook the plugin from
+    # whichever instance was initialized last.
     plugin_got = []
     plugin, patcher = _plugin_capturing_exposures(plugin_got)
     try:
-        gb = GrowthBook(attributes={"id": "1"}, plugins=[plugin])
-        plugin.cleanup()
-        gb.run(Experiment(key="exp", variations=[0, 1]))
-        assert plugin_got == []
-        gb.destroy()
+        gb_a = GrowthBook(attributes={"id": "1"}, plugins=[plugin])
+        gb_b = GrowthBook(attributes={"id": "1"}, plugins=[plugin])
+        gb_b.run(Experiment(key="b-before", variations=[0, 1]))
+
+        gb_a.destroy()
+        gb_b.run(Experiment(key="b-after", variations=[0, 1]))
+
+        assert plugin_got == ["b-before", "b-after"]
+        gb_b.destroy()
+    finally:
+        patcher.stop()
+
+
+def test_destroy_drops_only_that_instances_plugin_listener():
+    plugin_got = []
+    plugin, patcher = _plugin_capturing_exposures(plugin_got)
+    try:
+        gb_a = GrowthBook(attributes={"id": "1"}, plugins=[plugin])
+        gb_b = GrowthBook(attributes={"id": "1"}, plugins=[plugin])
+
+        # gb_a isn't the instance the plugin was initialized with last, which
+        # is the one cleanup() used to unhook.
+        gb_a.destroy()
+
+        assert gb_a._tracking_listeners == []
+        assert len(gb_b._tracking_listeners) == 1
+        gb_b.run(Experiment(key="b-after", variations=[0, 1]))
+        assert plugin_got == ["b-after"]
+        gb_b.destroy()
     finally:
         patcher.stop()
 

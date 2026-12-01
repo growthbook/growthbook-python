@@ -133,8 +133,6 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
         self._batch_lock = threading.Lock()
         self._flush_timer: Optional[threading.Timer] = None
         self._client_key: Optional[str] = None
-        # Set when the listener is registered, so cleanup can unregister it.
-        self._tracking_listener: Optional[Callable[..., None]] = None
 
     # ------------------------------------------------------------------
     # Plugin lifecycle
@@ -166,13 +164,13 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
             self.logger.error("Failed to initialize tracking plugin: %s", e)
 
     def cleanup(self) -> None:
-        """Flush any pending events and release resources."""
-        listener = self._tracking_listener
-        if listener is not None and self._gb_instance is not None:
-            remove = getattr(self._gb_instance, "_remove_tracking_listener", None)
-            if remove is not None:
-                remove(listener)
-            self._tracking_listener = None
+        """Flush any pending events and release resources.
+
+        Doesn't unregister the tracking listener. One plugin object may be
+        shared by several instances (e.g. per-request instances sharing one
+        batching plugin) and cleanup() can't tell which of them is being
+        destroyed; each instance drops the listeners registered on it in its
+        own destroy(), so the others keep reporting."""
         self._flush_events()
         with self._batch_lock:
             if self._flush_timer:
@@ -198,7 +196,6 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
                 tracking_wrapper(experiment, result, user_context)
 
             gb_instance._add_tracking_listener(listener)
-            self._tracking_listener = listener
 
         elif hasattr(gb_instance, "options") and hasattr(
             gb_instance.options, "on_experiment_viewed"
