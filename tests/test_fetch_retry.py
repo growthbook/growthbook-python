@@ -395,6 +395,46 @@ def test_the_loop_stops_once_every_instance_is_destroyed():
     assert fetch.call_count == 1
 
 
+def test_instances_on_other_keys_dont_keep_the_loop_going():
+    # The loop only serves its own key: a live instance elsewhere used to
+    # keep it retrying after every instance on the key was destroyed.
+    with patch.object(feature_repo, "_fetch_features", return_value=None) as fetch, \
+         patch("growthbook.growthbook.fetch_retry_delay", return_value=0.2):
+        elsewhere = GrowthBook(api_host=HOST, client_key="elsewhere")
+        gb = make_gb()
+        gb.load_features()
+        gb.destroy()
+        join_retry_thread()
+    assert fetch.call_count == 1
+    elsewhere.destroy()
+
+
+def test_a_retry_success_reaches_only_instances_on_its_key():
+    # load_features notified every connection in the process, so a retry
+    # success for one key replaced other keys' flags with its payload.
+    other_payload = {"features": {"flag": {"defaultValue": "other"}}, "savedGroups": {}}
+
+    def fetch(api_host, client_key, decryption_key=""):
+        if client_key == "other":
+            return other_payload
+        if threading.current_thread().name == "growthbook-fetch-retry":
+            return PAYLOAD
+        return None
+
+    with patch.object(feature_repo, "_fetch_features", side_effect=fetch), \
+         patch("growthbook.growthbook.fetch_retry_delay", return_value=FAST):
+        other = GrowthBook(api_host=HOST, client_key="other")
+        other.load_features()
+        gb = make_gb()
+        gb.load_features()
+        assert wait_until(lambda: has_fresh_flag(gb))
+        join_retry_thread()
+
+    assert other.get_features()["flag"].defaultValue == "other"
+    gb.destroy()
+    other.destroy()
+
+
 def test_the_loop_does_not_keep_a_destroyed_instance_alive():
     with patch.object(feature_repo, "_fetch_features", return_value=None), \
          patch("growthbook.growthbook.fetch_retry_delay", return_value=5):
@@ -613,7 +653,8 @@ async def test_refresh_features_forces_a_request_and_applies_it():
 @pytest.mark.asyncio
 async def test_refresh_features_without_force_may_use_the_cache():
     load = AsyncMock(return_value=PAYLOAD)
-    with patch.object(EnhancedFeatureRepository, "load_features_async", load):
+    with patch.object(EnhancedFeatureRepository, "load_features_async", load), \
+         patch.object(EnhancedFeatureRepository, "start_feature_refresh", new_callable=AsyncMock):
         client = GrowthBookClient(client_options())
         assert await client.refresh_features(force_refresh=False) is True
         assert load.await_args.kwargs["force_refresh"] is False
@@ -629,4 +670,37 @@ async def test_refresh_features_in_remote_eval_mode_drops_cached_responses():
         ))
         assert await client.refresh_features() is True
         flush.assert_called_once()
+        # Without force there's nothing to apply in remote-eval mode.
+        assert await client.refresh_features(force_refresh=False) is False
+        flush.assert_called_once()
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_refresh_features_after_a_failed_initialize_completes_it():
+    # It used to apply the features but never register the update callback
+    # or start background refresh, so the client stayed half initialized.
+    load = AsyncMock(side_effect=[None, PAYLOAD])
+    with patch.object(EnhancedFeatureRepository, "load_features_async", load), \
+         patch.object(EnhancedFeatureRepository, "start_feature_refresh", new_callable=AsyncMock) as start, \
+         patch.object(EnhancedFeatureRepository, "add_callback") as add_callback, \
+         patch("growthbook.growthbook_client.fetch_retry_delay", return_value=30):
+        client = GrowthBookClient(client_options())
+        assert await client.initialize() is False
+        retry = client._init_retry_task
+        assert retry is not None and not retry.done()
+
+        assert await client.refresh_features() is True
+
+        assert retry.cancelled()
+        start.assert_awaited_once()
+        add_callback.assert_called_once()
+        user = UserContext(attributes={"id": "1"})
+        assert await client.get_feature_value("flag", None, user) == "fresh"
+
+        # A second refresh only applies features.
+        load.side_effect = None
+        load.return_value = PAYLOAD
+        assert await client.refresh_features() is True
+        start.assert_awaited_once()
         await client.close()

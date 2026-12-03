@@ -423,8 +423,9 @@ of these stops the loop.
 `api_host` and `client_key` share one loop, so an outage doesn't multiply
 requests by the number of instances (e.g. one per web request). The first
 instance to fail starts it, with its settings; a success reaches every
-instance on the key. A destroyed instance doesn't receive the result, and the
-loop stops early once every instance has been destroyed.
+instance on the key, and only those. A destroyed instance doesn't receive the
+result, and the loop stops early once every instance on the key has been
+destroyed.
 
 The async client takes the same two options in `Options`. There, a failed
 `initialize()` still returns `False`, and a later successful retry installs the
@@ -446,9 +447,11 @@ gb.load_features(force_refresh=True)        # sync
 await client.refresh_features()             # async; force_refresh=True by default
 ```
 
-Evaluations keep using the current features until the response arrives. In
-remote-eval mode, `refresh_features()` drops the cached per-user responses so
-each user's next evaluation refetches.
+Evaluations keep using the current features until the response arrives. If
+`initialize()` failed, a successful `refresh_features()` completes it: the
+pending retry stops and background refresh starts. In remote-eval mode,
+`refresh_features()` drops the cached per-user responses so each user's next
+evaluation refetches.
 
 Here's a full example:
 

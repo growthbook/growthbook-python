@@ -437,7 +437,18 @@ class FeatureRepository(object):
         self.http_connect_timeout: Optional[float] = None
         self.http_read_timeout: Optional[float] = None
         self.sse_client: Optional[SSEClient] = None
-        self._feature_update_callbacks: List[Callable[[Dict[str, Any]], None]] = []
+        # (callback, connection) pairs. The list is shared by every SDK
+        # connection in the process, and each key's poller delivers its own
+        # payload, so a keyed callback only hears from its own connection; a
+        # None connection hears all of them. Kept as pairs rather than a dict
+        # so callbacks don't have to be hashable.
+        self._feature_update_callbacks: List[
+            Tuple[Callable[[Dict[str, Any]], None], Optional[Tuple[str, str]]]
+        ] = []
+        # add/remove find an entry and then change it by index; without the
+        # lock, instances destroyed from two threads could shift the list in
+        # between and drop a live client's callback.
+        self._callbacks_lock = threading.Lock()
         
         # Background refresh support
         self._refresh_thread: Optional[threading.Thread] = None
@@ -468,15 +479,32 @@ class FeatureRepository(object):
     def save_in_cache(self, key: str, res: Dict[str, Any], ttl: int = 600) -> None:
         self.cache.set(key, res, ttl)
 
-    def add_feature_update_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
-        """Add a callback to be notified when features are updated due to cache expiry"""
-        if callback not in self._feature_update_callbacks:
-            self._feature_update_callbacks.append(callback)
+    def add_feature_update_callback(
+        self,
+        callback: Callable[[Dict[str, Any]], None],
+        api_host: Optional[str] = None,
+        client_key: Optional[str] = None,
+    ) -> None:
+        """Add a callback to be notified when features are updated due to cache expiry.
+
+        Pass api_host/client_key to receive only that connection's updates;
+        without them the callback hears every connection, as before."""
+        connection = (api_host, client_key) if api_host is not None and client_key is not None else None
+        with self._callbacks_lock:
+            for i, (existing, _) in enumerate(self._feature_update_callbacks):
+                # Same identity-then-equality match as the `in` check this replaced.
+                if existing is callback or existing == callback:
+                    self._feature_update_callbacks[i] = (existing, connection)
+                    return
+            self._feature_update_callbacks.append((callback, connection))
 
     def remove_feature_update_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         """Remove a feature update callback"""
-        if callback in self._feature_update_callbacks:
-            self._feature_update_callbacks.remove(callback)
+        with self._callbacks_lock:
+            for i, (existing, _) in enumerate(self._feature_update_callbacks):
+                if existing is callback or existing == callback:
+                    del self._feature_update_callbacks[i]
+                    return
 
     @staticmethod
     def _note_fetch_failure(retryable: Optional[bool]) -> None:
@@ -496,9 +524,33 @@ class FeatureRepository(object):
         An unclassified failure counts as retryable; retries are bounded."""
         return _fetch_failure_retryable.get() is not False
 
-    def _notify_feature_update_callbacks(self, features_data: Dict[str, Any]) -> None:
-        """Notify all registered callbacks about feature updates"""
-        for callback in self._feature_update_callbacks:
+    def _has_feature_update_callbacks(self, api_host: str, client_key: str) -> bool:
+        """Whether an update for this connection would reach any callback:
+        one registered for it, or an unkeyed one that hears every connection."""
+        with self._callbacks_lock:
+            return any(
+                target is None or target == (api_host, client_key)
+                for _, target in self._feature_update_callbacks
+            )
+
+    def _notify_feature_update_callbacks(
+        self,
+        features_data: Dict[str, Any],
+        api_host: Optional[str] = None,
+        client_key: Optional[str] = None,
+    ) -> None:
+        """Notify registered callbacks about feature updates.
+
+        With api_host/client_key, callbacks registered for another connection
+        are skipped; unkeyed callbacks always hear the update."""
+        source = (api_host, client_key) if api_host is not None and client_key is not None else None
+        # Snapshot under the lock, call outside it: a callback may add or
+        # remove callbacks itself.
+        with self._callbacks_lock:
+            callbacks = list(self._feature_update_callbacks)
+        for callback, target in callbacks:
+            if source is not None and target is not None and target != source:
+                continue
             try:
                 callback(features_data)
             except Exception as e:
@@ -543,7 +595,7 @@ class FeatureRepository(object):
                 # per-instance/per-user, so broadcasting would cross-pollute
                 # other GrowthBook instances sharing this singleton repo.
                 if not remote_eval:
-                    self._notify_feature_update_callbacks(res)
+                    self._notify_feature_update_callbacks(res, api_host, client_key)
                 return res
         return cached
 
@@ -576,7 +628,7 @@ class FeatureRepository(object):
                 self.cache.set(key, res, ttl)
                 logger.debug("Fetched features from API, stored in cache")
                 if not remote_eval:
-                    self._notify_feature_update_callbacks(res)
+                    self._notify_feature_update_callbacks(res, api_host, client_key)
                 return res
         return cached
     
@@ -1033,8 +1085,8 @@ class FeatureRepository(object):
                     cache_key = api_host + "::" + client_key
                     self.cache.set(cache_key, res, ttl)
                     logger.debug("Background refresh completed")
-                    # Notify callbacks about fresh features
-                    self._notify_feature_update_callbacks(res)
+                    # Notify this connection's callbacks about fresh features
+                    self._notify_feature_update_callbacks(res, api_host, client_key)
                 else:
                     logger.warning("Background refresh failed")
             except Exception as e:
@@ -1099,8 +1151,9 @@ class FeatureRepository(object):
             log_fetch_retry(attempt, total, delay)
             if stop.wait(delay):
                 return
-            if not self._feature_update_callbacks:
-                # Every instance that could receive the result is destroyed.
+            if not self._has_feature_update_callbacks(api_host, client_key):
+                # Every instance on this key that could receive the result is
+                # destroyed; instances on other keys don't keep it going.
                 logger.debug("No instance left to receive features; stopping fetch retries.")
                 return
             self._clear_fetch_failure()
@@ -1377,7 +1430,9 @@ class GrowthBook(object):
         # callback would cross-pollute other GrowthBook instances sharing the
         # singleton FeatureRepository.
         if self._client_key and not self._remoteEval:
-            feature_repo.add_feature_update_callback(self._on_feature_update)
+            feature_repo.add_feature_update_callback(
+                self._on_feature_update, self._api_host, self._client_key
+            )
 
         self._initialize_plugins()
 

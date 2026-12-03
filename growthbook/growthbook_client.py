@@ -671,6 +671,9 @@ class GrowthBookClient:
         )
         # Background retry of a failed initial load (see initialize()).
         self._init_retry_task: Optional["asyncio.Task[None]"] = None
+        # Set once the update callback is registered and background refresh
+        # started, by initialize(), a successful retry or refresh_features().
+        self._refresh_started = False
 
         if self.options.remote_eval:
             validate_remote_eval_options(
@@ -1197,10 +1200,15 @@ class GrowthBookClient:
 
     async def _finish_initialization(self, features: Dict[str, Any]) -> None:
         """Install the first payload and start refreshing. Shared by a
-        successful initialize() and a successful background retry."""
+        successful initialize(), a successful background retry and a
+        refresh_features() after a failed initialize(); only the first of
+        them registers the callback and starts refreshing."""
         assert self._features_repository is not None
         # Create global context with initial features
         await self._feature_update_callback(features)
+        if self._refresh_started:
+            return
+        self._refresh_started = True
 
         # Set up callback for future updates
         self._features_repository.add_callback(self._feature_update_callback)
@@ -1250,21 +1258,37 @@ class GrowthBookClient:
         network request is always made, whatever the cache's freshness or the
         refresh interval; evaluations keep using the current features until
         the response arrives. With False a fresh cache entry is used as is.
-        Returns whether new features were applied.
+        Returns whether new features were applied. After a failed
+        initialize(), a successful refresh completes the initialization: it
+        stops the pending retry and starts background refresh.
 
-        In remote-eval mode there is no global payload: this drops the cached
-        per-user responses, so each user's next evaluation refetches."""
+        In remote-eval mode there is no global payload: with
+        `force_refresh=True` this drops the cached per-user responses, so each
+        user's next evaluation refetches, and returns True; otherwise there is
+        nothing to apply and it returns False."""
         if not self._features_repository:
             return False
         if self.options.remote_eval:
             if force_refresh:
                 self._features_repository.flush_remote_eval_cache()
-            return True
+            return force_refresh
         features = await self._load_global_features(force_refresh=force_refresh)
         if not features:
             return False
-        await self._feature_update_callback(features)
+        if not self._refresh_started:
+            await self._cancel_init_retry()
+        await self._finish_initialization(features)
         return True
+
+    async def _cancel_init_retry(self) -> None:
+        task, self._init_retry_task = self._init_retry_task, None
+        if task is None or task.done() or task is asyncio.current_task():
+            return
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
     def _remote_eval_payload(self, user_context: UserContext) -> Dict[str, Any]:
         return build_remote_eval_payload(
@@ -1626,13 +1650,9 @@ class GrowthBookClient:
             # (awaiting done futures alone never yields — see flush above).
             await asyncio.sleep(0)
 
-        if self._init_retry_task is not None and not self._init_retry_task.done():
-            self._init_retry_task.cancel()
-            try:
-                await self._init_retry_task
-            except asyncio.CancelledError:
-                pass
-        self._init_retry_task = None
+        await self._cancel_init_retry()
+        # A later initialize() registers the callback and starts refreshing again.
+        self._refresh_started = False
 
         if self._features_repository:
             await self._features_repository.stop_refresh()
