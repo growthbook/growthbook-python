@@ -267,8 +267,10 @@ def test_constructor_does_not_touch_the_shared_repo():
 
 def test_each_instance_fetches_with_its_own_timeout():
     seen = []
-    long_lived = GrowthBook(api_host="https://example.invalid", client_key="a", request_timeout=10)
-    per_request = GrowthBook(api_host="https://example.invalid", client_key="b")
+    long_lived = GrowthBook(
+        api_host="https://example.invalid", client_key="a", request_timeout=10, max_fetch_retries=0
+    )
+    per_request = GrowthBook(api_host="https://example.invalid", client_key="b", max_fetch_retries=0)
 
     def fake_get(url, headers=None):
         seen.append(feature_repo._timeouts())
@@ -297,18 +299,31 @@ def test_direct_repo_configuration_still_applies():
         feature_repo.http_connect_timeout = old
 
 
-def test_request_timeout_is_the_last_constructor_parameter():
-    # Appended last so existing positional call sites keep their meaning.
+def test_request_timeout_is_appended_after_existing_parameters():
+    # Appended after every earlier parameter so existing positional call sites
+    # keep their meaning.
     params = list(inspect.signature(GrowthBook.__init__).parameters)
-    assert params[-1] == "request_timeout"
+    assert params.index("request_timeout") == params.index("remoteGroupIds") + 1
     assert params.index("http_connect_timeout") == params.index("forcedVariations") + 1
 
 
-def test_options_request_timeout_is_the_last_field():
-    # Options is a positional dataclass: inserting the field mid-list shifted
-    # http_connect_timeout, http_read_timeout, event_logger and the rest.
+# Options as released in 4.1.0. It is a plain positional dataclass, so new
+# fields go after these and these keep their order.
+RELEASED_OPTIONS_FIELDS = [
+    "url", "api_host", "client_key", "decryption_key", "cache_ttl", "stale_ttl",
+    "enabled", "qa_mode", "enable_dev_mode", "refresh_strategy",
+    "sticky_bucket_service", "sticky_bucket_identifier_attributes",
+    "on_experiment_viewed", "on_feature_usage", "tracking_plugins",
+    "http_connect_timeout", "http_read_timeout", "event_logger", "remote_eval",
+    "cache_key_attributes", "remote_eval_cache_size", "sticky_bucket_cache_ttl",
+    "sticky_bucket_cache_size",
+]
+
+
+def test_options_new_fields_are_appended_after_the_released_ones():
+    # Inserting a field mid-list shifted every positional argument after it:
+    # Options(..., 1000, 30, 500) silently stopped meaning
+    # remote_eval_cache_size, sticky_bucket_cache_ttl, sticky_bucket_cache_size.
     names = [f.name for f in dataclasses.fields(Options)]
-    assert names[-1] == "request_timeout"
-    assert names.index("http_connect_timeout") == names.index("tracking_plugins") + 1
-    assert names.index("http_read_timeout") == names.index("http_connect_timeout") + 1
-    assert names.index("event_logger") == names.index("http_read_timeout") + 1
+    assert names[:len(RELEASED_OPTIONS_FIELDS)] == RELEASED_OPTIONS_FIELDS
+    assert names[len(RELEASED_OPTIONS_FIELDS):][:1] == ["request_timeout"]

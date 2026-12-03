@@ -148,6 +148,7 @@ async def test_initialization_for_failure(mock_options):
         success = await client.initialize()
         assert success == False
         assert mock_load.call_count == 1
+        await client.close()  # cancels the background retry
 
 @pytest.mark.asyncio
 async def test_sse_connection_lifecycle(mock_options, mock_features_response):

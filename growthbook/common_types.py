@@ -43,6 +43,58 @@ logger = logging.getLogger("growthbook")
 # than SDKs that leave requests unbounded unless the caller sets a timeout.
 DEFAULT_REQUEST_TIMEOUT = 2.0
 
+# Bounded retry of a failed feature fetch: 1s, 2s, 4s, 8s, 16s, then stop and
+# keep the best available features (cache or inline payload). Retries run in
+# the background — the first attempt alone bounds startup.
+DEFAULT_MAX_FETCH_RETRIES = 5
+DEFAULT_FETCH_RETRY_MAX_DELAY = 16.0
+FETCH_RETRY_INITIAL_DELAY = 1.0
+
+
+def validate_fetch_retry_options(max_retries: Any, max_delay: Any) -> None:
+    """Raise ValueError for an unusable retry configuration. 0 retries is
+    valid and disables retrying."""
+    if isinstance(max_retries, bool) or not isinstance(max_retries, int) or max_retries < 0:
+        raise ValueError(
+            f"max_fetch_retries must be a non-negative integer, got {max_retries!r}"
+        )
+    if (
+        isinstance(max_delay, bool)
+        or not isinstance(max_delay, (int, float))
+        or not math.isfinite(max_delay)
+        or max_delay <= 0
+    ):
+        raise ValueError(
+            f"fetch_retry_max_delay must be a positive number of seconds, got {max_delay!r}"
+        )
+
+
+def is_retryable_status(status: int) -> bool:
+    """429 and 5xx are worth retrying. Any other 4xx (a wrong or revoked
+    client key, an unknown endpoint) gets the same answer next time, so
+    retrying it only adds requests and log lines."""
+    return status == 429 or status >= 500
+
+
+def fetch_retry_delay(attempt: int, max_delay: float) -> float:
+    """Seconds to wait before retry number `attempt` (1-based): doubles from
+    FETCH_RETRY_INITIAL_DELAY, capped at `max_delay`. Deterministic, so the
+    logged delay is the delay actually waited."""
+    return float(min(FETCH_RETRY_INITIAL_DELAY * (2 ** (attempt - 1)), max_delay))
+
+
+def log_fetch_retry(attempt: int, total: int, delay: float) -> None:
+    logger.warning(
+        "Feature fetch failed. Retry attempt %d/%d in %dms.", attempt, total, round(delay * 1000)
+    )
+
+
+def log_fetch_retries_exhausted(total: int) -> None:
+    logger.error(
+        "Feature fetch failed after %d retries; keeping the best available "
+        "features (cache or inline payload).", total
+    )
+
 
 class _Unset(Enum):
     """Sentinel type for "argument not passed", where None is itself a
@@ -825,6 +877,11 @@ class Options:
     # aiohttp's own limit); 0, a negative or a non-finite value is rejected at
     # construction rather than silently meaning "no timeout".
     request_timeout: Optional[float] = DEFAULT_REQUEST_TIMEOUT
+    # Also appended, after request_timeout, for the same reason.
+    # Background retries after a failed initial fetch (see
+    # DEFAULT_MAX_FETCH_RETRIES). 0 disables retrying.
+    max_fetch_retries: int = DEFAULT_MAX_FETCH_RETRIES
+    fetch_retry_max_delay: float = DEFAULT_FETCH_RETRY_MAX_DELAY
 
 
 @dataclass
