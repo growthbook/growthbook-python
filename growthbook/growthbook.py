@@ -413,11 +413,14 @@ class FeatureRepository(object):
         self.http_connect_timeout: Optional[int] = None
         self.http_read_timeout: Optional[int] = None
         self.sse_client: Optional[SSEClient] = None
-        self._feature_update_callbacks: List[Callable[[Dict[str, Any]], None]] = []
-        # Connection each callback belongs to. The list is shared by every
-        # SDK connection in the process, and each key's poller delivers its own
-        # payload, so a keyed callback only hears from its own connection.
-        self._feature_update_callback_keys: Dict[Callable[[Dict[str, Any]], None], Tuple[str, str]] = {}
+        # (callback, connection) pairs. The list is shared by every SDK
+        # connection in the process, and each key's poller delivers its own
+        # payload, so a keyed callback only hears from its own connection; a
+        # None connection hears all of them. Kept as pairs rather than a dict
+        # so callbacks don't have to be hashable.
+        self._feature_update_callbacks: List[
+            Tuple[Callable[[Dict[str, Any]], None], Optional[Tuple[str, str]]]
+        ] = []
         
         # Background refresh support
         # One poller per (api_host, client_key). A single shared thread meant
@@ -461,18 +464,20 @@ class FeatureRepository(object):
 
         Pass api_host/client_key to receive only that connection's updates;
         without them the callback hears every connection, as before."""
-        if callback not in self._feature_update_callbacks:
-            self._feature_update_callbacks.append(callback)
-        if api_host is not None and client_key is not None:
-            self._feature_update_callback_keys[callback] = (api_host, client_key)
-        else:
-            self._feature_update_callback_keys.pop(callback, None)
+        connection = (api_host, client_key) if api_host is not None and client_key is not None else None
+        for i, (existing, _) in enumerate(self._feature_update_callbacks):
+            # Same identity-then-equality match as the `in` check this replaced.
+            if existing is callback or existing == callback:
+                self._feature_update_callbacks[i] = (existing, connection)
+                return
+        self._feature_update_callbacks.append((callback, connection))
 
     def remove_feature_update_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         """Remove a feature update callback"""
-        if callback in self._feature_update_callbacks:
-            self._feature_update_callbacks.remove(callback)
-        self._feature_update_callback_keys.pop(callback, None)
+        for i, (existing, _) in enumerate(self._feature_update_callbacks):
+            if existing is callback or existing == callback:
+                del self._feature_update_callbacks[i]
+                return
 
     def _notify_feature_update_callbacks(
         self,
@@ -485,8 +490,7 @@ class FeatureRepository(object):
         With api_host/client_key, callbacks registered for another connection
         are skipped; unkeyed callbacks always hear the update."""
         source = (api_host, client_key) if api_host is not None and client_key is not None else None
-        for callback in list(self._feature_update_callbacks):
-            target = self._feature_update_callback_keys.get(callback)
+        for callback, target in list(self._feature_update_callbacks):
             if source is not None and target is not None and target != source:
                 continue
             try:

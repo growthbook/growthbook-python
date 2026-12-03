@@ -2374,6 +2374,39 @@ def test_unkeyed_feature_update_callback_still_hears_every_connection():
     assert len(heard) == 2
 
 
+def test_unhashable_feature_update_callback_still_works():
+    # A non-frozen dataclass with __call__ is unhashable. Routing callbacks
+    # through a dict made it raise and stopped every later callback too.
+    from dataclasses import dataclass
+
+    @dataclass
+    class Sink:
+        # Distinct names: dataclass equality compares fields, and equal
+        # callbacks count as the same one, as with the original `in` check.
+        name: str
+        seen: list
+
+        def __call__(self, data):
+            self.seen.append(data)
+
+    repo = FeatureRepository()
+    unkeyed, keyed, after = Sink("unkeyed", []), Sink("keyed", []), []
+    repo.add_feature_update_callback(unkeyed)
+    repo.add_feature_update_callback(keyed, SWR_HOST, "key-a")
+    repo.add_feature_update_callback(after.append)
+    repo.add_feature_update_callback(unkeyed)  # re-adding doesn't duplicate
+
+    repo._notify_feature_update_callbacks({"features": {}}, SWR_HOST, "key-b")
+    assert len(unkeyed.seen) == 1 and keyed.seen == [] and len(after) == 1
+
+    repo._notify_feature_update_callbacks({"features": {}}, SWR_HOST, "key-a")
+    assert len(keyed.seen) == 1
+
+    repo.remove_feature_update_callback(keyed)
+    repo._notify_feature_update_callbacks({"features": {}}, SWR_HOST, "key-a")
+    assert len(keyed.seen) == 1 and len(unkeyed.seen) == 3
+
+
 def test_joining_a_poller_with_another_interval_warns(mocker, caplog):
     mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
     poller_key = (SWR_HOST, "mixed-key")
