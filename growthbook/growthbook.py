@@ -421,6 +421,10 @@ class FeatureRepository(object):
         self._feature_update_callbacks: List[
             Tuple[Callable[[Dict[str, Any]], None], Optional[Tuple[str, str]]]
         ] = []
+        # add/remove find an entry and then change it by index; without the
+        # lock, instances destroyed from two threads could shift the list in
+        # between and drop a live client's callback.
+        self._callbacks_lock = threading.Lock()
         
         # Background refresh support
         # One poller per (api_host, client_key). A single shared thread meant
@@ -465,19 +469,21 @@ class FeatureRepository(object):
         Pass api_host/client_key to receive only that connection's updates;
         without them the callback hears every connection, as before."""
         connection = (api_host, client_key) if api_host is not None and client_key is not None else None
-        for i, (existing, _) in enumerate(self._feature_update_callbacks):
-            # Same identity-then-equality match as the `in` check this replaced.
-            if existing is callback or existing == callback:
-                self._feature_update_callbacks[i] = (existing, connection)
-                return
-        self._feature_update_callbacks.append((callback, connection))
+        with self._callbacks_lock:
+            for i, (existing, _) in enumerate(self._feature_update_callbacks):
+                # Same identity-then-equality match as the `in` check this replaced.
+                if existing is callback or existing == callback:
+                    self._feature_update_callbacks[i] = (existing, connection)
+                    return
+            self._feature_update_callbacks.append((callback, connection))
 
     def remove_feature_update_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         """Remove a feature update callback"""
-        for i, (existing, _) in enumerate(self._feature_update_callbacks):
-            if existing is callback or existing == callback:
-                del self._feature_update_callbacks[i]
-                return
+        with self._callbacks_lock:
+            for i, (existing, _) in enumerate(self._feature_update_callbacks):
+                if existing is callback or existing == callback:
+                    del self._feature_update_callbacks[i]
+                    return
 
     def _notify_feature_update_callbacks(
         self,
@@ -490,7 +496,11 @@ class FeatureRepository(object):
         With api_host/client_key, callbacks registered for another connection
         are skipped; unkeyed callbacks always hear the update."""
         source = (api_host, client_key) if api_host is not None and client_key is not None else None
-        for callback, target in list(self._feature_update_callbacks):
+        # Snapshot under the lock, call outside it: a callback may add or
+        # remove callbacks itself.
+        with self._callbacks_lock:
+            callbacks = list(self._feature_update_callbacks)
+        for callback, target in callbacks:
             if source is not None and target is not None and target != source:
                 continue
             try:

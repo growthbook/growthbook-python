@@ -2407,6 +2407,43 @@ def test_unhashable_feature_update_callback_still_works():
     assert len(keyed.seen) == 1 and len(unkeyed.seen) == 3
 
 
+def test_concurrent_callback_removals_keep_live_callbacks():
+    # remove finds an index and then deletes it. Two instances destroyed from
+    # different threads used to shift the list in between, so the wrong entry
+    # (a live client's callback) was deleted or the delete hit IndexError.
+    import threading
+    import time as time_module
+
+    class Cb:
+        def __init__(self, name, slow=False):
+            self.name, self.slow = name, slow
+
+        def __eq__(self, other):
+            match = isinstance(other, Cb) and other.name == self.name
+            if match and self.slow:
+                time_module.sleep(0.1)  # gap between finding and deleting
+            return match
+
+        __hash__ = None
+
+        def __call__(self, data):
+            pass
+
+    repo = FeatureRepository()
+    first, live, target = Cb("first"), Cb("live"), Cb("target", slow=True)
+    for cb in (first, live, target):
+        repo.add_feature_update_callback(cb, SWR_HOST, cb.name)
+
+    # An equal but distinct object, like a fresh bound method on destroy().
+    remover = threading.Thread(target=repo.remove_feature_update_callback, args=(Cb("target"),))
+    remover.start()
+    time_module.sleep(0.03)
+    repo.remove_feature_update_callback(first)
+    remover.join()
+
+    assert [cb.name for cb, _ in repo._feature_update_callbacks] == ["live"]
+
+
 def test_joining_a_poller_with_another_interval_warns(mocker, caplog):
     mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
     poller_key = (SWR_HOST, "mixed-key")
