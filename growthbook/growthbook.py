@@ -1620,7 +1620,8 @@ class GrowthBook(object):
             # for the evaluation, even if the caller mutates them afterwards.
             self._featureUsageCallback(key, result, tracking_user_context(user_context))
         except Exception:
-            pass
+            # Logged like the async client does, so a failing sink is visible.
+            logger.exception("Error in feature usage callback")
 
     @deprecated("getAllResults is deprecated, use get_all_results instead")
     def getAllResults(self) -> Dict[str, Dict[str, Any]]:

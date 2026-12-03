@@ -2200,7 +2200,7 @@ def test_setting_tracking_callback_does_not_flush_deferred_buffer():
     gb.destroy()
 
 
-def test_throwing_runtime_callback_cannot_break_evaluation():
+def test_throwing_runtime_callback_cannot_break_evaluation(caplog):
     gb = GrowthBook(attributes={"id": "1"}, features={"flag": {"defaultValue": 7}})
 
     def boom(*args, **kwargs):
@@ -2209,8 +2209,14 @@ def test_throwing_runtime_callback_cannot_break_evaluation():
     gb.set_tracking_callback(boom)
     gb.set_feature_usage_callback(boom)
 
-    assert gb.run(Experiment(key="safe", variations=[0, 1])).value in (0, 1)
-    assert gb.get_feature_value("flag", 0) == 7
+    with caplog.at_level("ERROR", logger="growthbook"):
+        assert gb.run(Experiment(key="safe", variations=[0, 1])).value in (0, 1)
+        assert gb.get_feature_value("flag", 0) == 7
+
+    # Both failures are logged, as the README promises.
+    failures = [r for r in caplog.records if r.exc_info and "sink exploded" in str(r.exc_info[1])]
+    assert len(failures) == 2
+    assert any(r.getMessage() == "Error in feature usage callback" for r in failures)
 
     gb.destroy()
 
