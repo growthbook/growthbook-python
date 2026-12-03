@@ -1028,6 +1028,9 @@ class GrowthBook(object):
         # existing contract of being retried if it raised.
         self._tracking_listeners: List[TrackingCallback] = []
         self._tracked_for_listeners: Set[TrackingDedupeKey] = set()
+        # Makes the listener dedupe check-and-mark atomic, so concurrent
+        # evaluations of one exposure deliver it to plugins once.
+        self._listeners_dedupe_lock = threading.Lock()
         self._deferred_buffer: Optional[TrackingBuffer] = TrackingBuffer() if defer_tracking else None
         self._assigned: Dict[str, Any] = {}
         self._subscriptions: Set[Callable[[Experiment[Any], Result[Any]], None]] = set()
@@ -1419,6 +1422,10 @@ class GrowthBook(object):
         callback. Re-sending would also reach the plugin listeners, which
         share the same exposures, and report them twice.
 
+        An exposure counts as delivered only when the callback returns. One
+        that raises is logged and retried on the next evaluation, with or
+        without plugins installed; plugin listeners still get it once.
+
         Deliberately does NOT flush the deferred tracking buffer, unlike the TS
         SDK's `setTrackingCallback`. There the buffer exists *because* no sink
         was installed, so flushing is the only way those calls are ever
@@ -1445,11 +1452,6 @@ class GrowthBook(object):
         `set_tracking_callback`."""
         if listener not in self._tracking_listeners:
             self._tracking_listeners.append(listener)
-
-    def _remove_tracking_listener(self, listener: TrackingCallback) -> None:
-        """Internal: unregister a listener added by `_add_tracking_listener`."""
-        if listener in self._tracking_listeners:
-            self._tracking_listeners.remove(listener)
 
     def set_feature_usage_callback(
         self, callback: Optional[FeatureUsageCallback]
@@ -1677,8 +1679,13 @@ class GrowthBook(object):
         if not self._trackingCallback and not self._tracking_listeners:
             return None
         key = tracking_dedupe_key(experiment, result)
-        if self._tracking_listeners and key not in self._tracked_for_listeners:
-            self._tracked_for_listeners.add(key)
+        deliver_to_listeners = False
+        if self._tracking_listeners:
+            with self._listeners_dedupe_lock:
+                if key not in self._tracked_for_listeners:
+                    self._tracked_for_listeners.add(key)
+                    deliver_to_listeners = True
+        if deliver_to_listeners:
             snapshot = tracking_user_context(user_context)
             for listener in list(self._tracking_listeners):
                 try:

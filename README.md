@@ -563,7 +563,9 @@ the plugin's wrapper.
 
 Exposure dedupe is per instance, not per callback: an exposure this instance
 has already delivered is not re-sent to a newly installed callback. Later
-exposures reach it normally.
+exposures reach it normally. An exposure counts as delivered only when your
+callback returns: one that raises is retried on the next evaluation, whether
+or not the tracking plugin is installed. The plugin still gets it once.
 
 Setting a tracking callback does **not** replay the deferred tracking buffer.
 With `defer_tracking=True` the buffer records exposures independently of the

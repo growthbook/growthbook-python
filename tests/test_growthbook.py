@@ -2334,6 +2334,83 @@ def test_exposure_dedupe_is_per_instance_not_per_callback():
     gb.destroy()
 
 
+def test_raising_user_callback_is_retried_with_or_without_plugin():
+    # An exposure counts as delivered only when the user callback returns, the
+    # same with the plugin installed as without it. The plugin gets it once.
+    for with_plugin in (False, True):
+        plugin_got, user_calls = [], []
+        plugin, patcher = _plugin_capturing_exposures(plugin_got)
+
+        def failing(experiment, result, user_context):
+            user_calls.append(experiment.key)
+            raise RuntimeError("sink down")
+
+        try:
+            gb = GrowthBook(
+                attributes={"id": "1"},
+                plugins=[plugin] if with_plugin else [],
+                on_experiment_viewed=failing,
+            )
+            exp = Experiment(key="exp", variations=[0, 1])
+            gb.run(exp)
+            gb.run(exp)
+
+            assert user_calls == ["exp", "exp"], with_plugin
+            assert plugin_got == (["exp"] if with_plugin else [])
+            gb.destroy()
+        finally:
+            patcher.stop()
+
+
+def test_plugin_registered_twice_tracks_once():
+    plugin_got = []
+    plugin, patcher = _plugin_capturing_exposures(plugin_got)
+    try:
+        gb = GrowthBook(attributes={"id": "1"}, plugins=[plugin, plugin])
+        gb.run(Experiment(key="exp", variations=[0, 1]))
+
+        assert len(gb._tracking_listeners) == 1
+        assert plugin_got == ["exp"]
+        gb.destroy()
+    finally:
+        patcher.stop()
+
+
+def test_concurrent_evaluations_deliver_an_exposure_to_plugins_once():
+    import threading
+    import time as time_module
+
+    class SlowSet(set):
+        # Widens the window between the dedupe check and the mark.
+        def __contains__(self, item):
+            found = super().__contains__(item)
+            time_module.sleep(0.05)
+            return found
+
+    plugin_got = []
+    plugin, patcher = _plugin_capturing_exposures(plugin_got)
+    try:
+        gb = GrowthBook(attributes={"id": "1"}, plugins=[plugin])
+        gb._tracked_for_listeners = SlowSet()
+        exp = Experiment(key="exp", variations=[0, 1])
+        barrier = threading.Barrier(4)
+
+        def worker():
+            barrier.wait()
+            gb.run(exp)
+
+        threads = [threading.Thread(target=worker) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert plugin_got == ["exp"]
+        gb.destroy()
+    finally:
+        patcher.stop()
+
+
 def make_repo() -> FeatureRepository:
     repo=FeatureRepository()
     repo.cache.clear()

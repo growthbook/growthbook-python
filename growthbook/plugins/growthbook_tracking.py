@@ -182,20 +182,21 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
     # Experiment / feature auto-tracking (legacy hooks)
     # ------------------------------------------------------------------
 
+    def _on_experiment_viewed(self, experiment: Any, result: Any, user_context: Any = None) -> None:
+        self._track_experiment_viewed(experiment, result, user_context)
+        if self.additional_callback:
+            self._safe_execute(self.additional_callback, experiment, result, user_context)
+
     def _setup_experiment_tracking(self, gb_instance: Any) -> None:
-        def tracking_wrapper(experiment: Any, result: Any, user_context: Any = None) -> None:
-            self._track_experiment_viewed(experiment, result, user_context)
-            if self.additional_callback:
-                self._safe_execute(self.additional_callback, experiment, result, user_context)
+        tracking_wrapper = self._on_experiment_viewed
 
         if hasattr(gb_instance, "_add_tracking_listener"):
             # Own listener slot, not the user's callback: a later
             # set_tracking_callback() must not silently drop this sink, and
             # the user's callback is still invoked by the instance itself.
-            def listener(experiment: Any, result: Any, user_context: Any = None) -> None:
-                tracking_wrapper(experiment, result, user_context)
-
-            gb_instance._add_tracking_listener(listener)
+            # One bound method per plugin, so registering the same plugin
+            # twice on an instance doesn't add a second listener.
+            gb_instance._add_tracking_listener(self._on_experiment_viewed)
 
         elif hasattr(gb_instance, "options") and hasattr(
             gb_instance.options, "on_experiment_viewed"
