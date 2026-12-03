@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import threading
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -925,6 +926,11 @@ def validate_polling_interval(
         return None
     if not isinstance(interval, (int, float)) or isinstance(interval, bool):
         logger.warning("Ignoring non-numeric %s: %r", name, interval)
+        return None
+    if not math.isfinite(interval):
+        # NaN slips past both range checks (every comparison is False), and
+        # Event.wait(nan) doesn't wait, so it would be a request flood too.
+        logger.warning("Ignoring non-finite %s: %r", name, interval)
         return None
     if interval <= 0:
         logger.warning("Ignoring non-positive %s: %r", name, interval)

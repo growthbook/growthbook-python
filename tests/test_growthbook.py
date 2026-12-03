@@ -2319,6 +2319,61 @@ def test_backoff_does_not_overflow_after_many_failures():
         assert MAX_REFRESH_BACKOFF_SECONDS <= delay <= MAX_REFRESH_BACKOFF_SECONDS * 2
 
 
+def test_each_connection_only_receives_its_own_pollers_payload(mocker):
+    # The update callback list is shared by every connection in the process.
+    # Each key's poller used to broadcast to all of them, so two connections
+    # kept overwriting each other's flags with their own values.
+    payloads = {
+        "conn-a": {"features": {"flag": {"defaultValue": "a"}}},
+        "conn-b": {"features": {"flag": {"defaultValue": "b"}}},
+    }
+    mocker.patch.object(
+        feature_repo, "_fetch_features",
+        side_effect=lambda api_host, client_key, decryption_key="": payloads[client_key],
+    )
+
+    class OneCycle:
+        def __init__(self):
+            self.cycles = 0
+
+        def is_set(self):
+            return self.cycles >= 1
+
+        def wait(self, timeout=None):
+            self.cycles += 1
+            return False
+
+    try:
+        # Pollers only run with stale_while_revalidate, which also skips the
+        # per-evaluation cache reload that would mask the cross-talk.
+        gb_a = _swr_instance("conn-a")
+        gb_b = _swr_instance("conn-b")
+        assert gb_a.get_feature_value("flag", None) == "a"
+        assert gb_b.get_feature_value("flag", None) == "b"
+
+        # One poll cycle for each connection, as their pollers would run.
+        payloads["conn-a"] = {"features": {"flag": {"defaultValue": "a2"}}}
+        feature_repo._background_refresh_worker(SWR_HOST, "conn-a", "", 600, 10, OneCycle())
+        feature_repo._background_refresh_worker(SWR_HOST, "conn-b", "", 600, 10, OneCycle())
+
+        assert gb_a.get_feature_value("flag", None) == "a2"
+        assert gb_b.get_feature_value("flag", None) == "b"
+        gb_a.destroy()
+        gb_b.destroy()
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
+def test_unkeyed_feature_update_callback_still_hears_every_connection():
+    repo = FeatureRepository()
+    heard = []
+    repo.add_feature_update_callback(heard.append)
+    repo._notify_feature_update_callbacks({"features": {}}, SWR_HOST, "any-key")
+    repo._notify_feature_update_callbacks({"features": {"x": {}}})
+    assert len(heard) == 2
+
+
 def test_joining_a_poller_with_another_interval_warns(mocker, caplog):
     mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
     poller_key = (SWR_HOST, "mixed-key")

@@ -1947,6 +1947,39 @@ async def test_second_polling_interval_on_the_same_key_warns(caplog):
     assert repo._poll_config is None
 
 
+@pytest.mark.asyncio
+async def test_poll_does_not_roll_back_an_sse_update_applied_during_its_fetch():
+    """With SSE and polling, an inline SSE payload can land while a poll's
+    fetch is in flight. The poll's (possibly older) response must not
+    overwrite it."""
+    EnhancedFeatureRepository._instances = {}
+    repo = EnhancedFeatureRepository("https://test.growthbook.io", "k7")
+    real_sleep = asyncio.sleep
+    newer = {"features": {"flag": {"defaultValue": "new"}}, "savedGroups": {}}
+    older = {"features": {"flag": {"defaultValue": "old"}}, "savedGroups": {}}
+    fetches = []
+
+    async def fetch_while_sse_lands(api_host, client_key):
+        fetches.append(1)
+        # SSE applies the newer payload while this fetch is in flight.
+        await repo._handle_sse_event({"type": "features", "data": newer})
+        return older
+
+    async def stop_after_one_cycle(delay, *args, **kwargs):
+        repo._stop_event.set()
+        await real_sleep(0)
+
+    with patch.object(repo, "_fetch_and_decode_async", side_effect=fetch_while_sse_lands), \
+         patch("growthbook.growthbook_client.asyncio.sleep", side_effect=stop_after_one_cycle):
+        await repo._start_http_refresh(interval=10, bypass_cache=True)
+        await asyncio.wait_for(repo._poll_task, timeout=5)
+    await repo.stop_refresh()
+
+    assert fetches == [1]
+    state = repo._feature_cache.get_current_state()
+    assert state["features"]["flag"]["defaultValue"] == "new"
+
+
 def test_polling_interval_validation():
     from growthbook.common_types import validate_polling_interval as v
 
@@ -1961,3 +1994,6 @@ def test_polling_interval_validation():
     assert v(60 * 60 * 48) is None
     assert v("30") is None
     assert v(True) is None
+    # NaN passes both range comparisons; infinity is rejected too.
+    assert v(float("nan")) is None
+    assert v(float("inf")) is None

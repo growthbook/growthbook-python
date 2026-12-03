@@ -192,6 +192,10 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         self._backoff = BackoffStrategy()
         self._feature_cache = FeatureCache()
         self._callbacks: List[Callable[[Dict[str, Any]], Awaitable[None]]] = []
+        # Bumped on every applied update. A poll compares it before and after
+        # its fetch: if SSE applied a payload meanwhile, the poll's response
+        # may be older and is dropped instead of overwriting newer flags.
+        self._update_seq = 0
         self._last_successful_refresh: Optional[datetime] = None
         self._refresh_in_progress = asyncio.Lock()
         self.http_connect_timeout = http_connect_timeout
@@ -384,6 +388,7 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
 
     async def _handle_feature_update(self, data: Dict[str, Any]) -> None:
         """Update features with memory optimization"""
+        self._update_seq += 1
         # Directly update with new features
         # Sections absent from the payload are passed as None so the cache
         # preserves their current values (see FeatureCache.update).
@@ -552,6 +557,7 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                 while not self._stop_event.is_set():
                     async with self.refresh_operation() as should_refresh:
                         if should_refresh:
+                            seq_before_fetch = self._update_seq
                             try:
                                 response = await self.load_features_async(
                                     api_host=self._api_host,
@@ -571,10 +577,16 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                                 # an error in update handling is logged but
                                 # doesn't back off the next poll.
                                 failures = 0
-                                try:
-                                    await self._handle_feature_update(response)
-                                except Exception:
-                                    logger.exception("Error handling polled feature update")
+                                if self._update_seq != seq_before_fetch:
+                                    # Another path (an SSE event) applied an
+                                    # update while this fetch was in flight;
+                                    # applying this response could roll it back.
+                                    logger.debug("Dropping polled payload superseded during fetch")
+                                else:
+                                    try:
+                                        await self._handle_feature_update(response)
+                                    except Exception:
+                                        logger.exception("Error handling polled feature update")
                     delay = backoff_delay(interval, failures) if failures else interval
                     if failures:
                         logger.warning(
