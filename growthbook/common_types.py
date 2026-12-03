@@ -69,6 +69,15 @@ class Filter(TypedDict, total=False):
 # leaves). The SDK only picks the first leaf whose condition matches and
 # buckets with that leaf's weights — no model evaluation happens client-side.
 
+class PayloadFilters(TypedDict, total=False):
+    """Filters for reduce_payload. Each list matches when any one of its values
+    does, and every listed filter has to match."""
+    projects: List[str]
+    tags: List[str]
+    # Custom field id -> values to match
+    customFields: Dict[str, List[Any]]
+
+
 class ContextualBanditContext(TypedDict, total=False):
     leafId: Required[int]
     condition: Dict[str, Any]
@@ -294,6 +303,15 @@ class Result(Generic[T]):
 
         return obj
 
+def _js_truthy(value: Any) -> bool:
+    """JS truthiness: only None, False, 0, NaN and "" are falsy; [] and {} are truthy."""
+    if value is None or value is False or value == "":
+        return False
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return value == value and value != 0
+    return True
+
+
 class FeatureResult(Generic[T]):
     def __init__(
         self,
@@ -308,8 +326,8 @@ class FeatureResult(Generic[T]):
         self.ruleId = ruleId
         self.experiment = experiment
         self.experimentResult = experimentResult
-        self.on = bool(value)
-        self.off = not bool(value)
+        self.on = _js_truthy(value)
+        self.off = not self.on
 
     def to_dict(self) -> Dict[str, Any]:
         data: Dict[str, Any] = {
@@ -341,6 +359,12 @@ class Feature(object):
             "rules": [rule.to_dict() for rule in self.rules],
         }
 
+
+# Default for FeatureRule's `force`, so that a rule forcing null can be told
+# apart from a rule with no `force` at all.
+_NO_FORCE: Any = object()
+
+
 class FeatureRule(object):
     def __init__(
         self,
@@ -351,7 +375,7 @@ class FeatureRule(object):
         coverage: Optional[float] = None,
         condition: Optional[Dict[str, Any]] = None,
         namespace: Optional[Tuple[str, float, float]] = None,
-        force: Optional[Any] = None,
+        force: Optional[Any] = _NO_FORCE,
         hashAttribute: str = "id",
         fallbackAttribute: Optional[str] = None,
         hashVersion: Optional[int] = None,
@@ -383,7 +407,10 @@ class FeatureRule(object):
         self.coverage = coverage
         self.condition = condition
         self.namespace = namespace
-        self.force = force
+        # A rule given `force` is a force rule even when the value is null, as
+        # in the JS SDK (`"force" in rule`): null is a valid JSON feature value.
+        self._forces_null = force is None
+        self.force = None if force is _NO_FORCE else force
         self.hashAttribute = hashAttribute
         self.fallbackAttribute = fallbackAttribute
         self.hashVersion = hashVersion or 1
@@ -407,6 +434,11 @@ class FeatureRule(object):
         self.contextualBanditRef = contextualBanditRef
         self.contextualVariations = contextualVariations
 
+    @property
+    def is_force_rule(self) -> bool:
+        """Whether the rule serves `force` (which may be null) instead of running an experiment."""
+        return self.force is not None or self._forces_null
+
     def to_dict(self) -> Dict[str, Any]:
         data: Dict[str, Any] = {}
         if self.id:
@@ -417,13 +449,14 @@ class FeatureRule(object):
             data["variations"] = self.variations
         if self.weights is not None:
             data["weights"] = self.weights
-        if self.coverage and self.coverage != 1:
+        # 0 is kept: a rule with no coverage includes nobody
+        if self.coverage is not None and self.coverage != 1:
             data["coverage"] = self.coverage
         if self.condition is not None:
             data["condition"] = self.condition
         if self.namespace is not None:
             data["namespace"] = self.namespace
-        if self.force is not None:
+        if self.is_force_rule:
             data["force"] = self.force
         if self.hashAttribute != "id":
             data["hashAttribute"] = self.hashAttribute
@@ -536,6 +569,11 @@ class UserContext:
     overrides: Dict[str, Any] = field(default_factory=dict)
     sticky_bucket_assignment_docs: Dict[str, Any] = field(default_factory=dict)
     skip_all_experiments: bool = False
+    # The remote saved groups the user is in, resolved by the app. None means
+    # unresolved, which is not the same as no groups: rules using remote groups
+    # then fail, "not in group" included. Evaluation reads them as the
+    # __gb_remoteGroupIds attribute, over any value the attributes set for it.
+    remote_group_ids: Optional[List[str]] = None
 
 
 class TrackingCallback(Protocol):
@@ -611,6 +649,12 @@ def snapshot_attributes(attributes: Dict[str, Any]) -> Dict[str, Any]:
     return {k: copy_value(v) for k, v in attributes.items()}
 
 
+def _copy_remote_group_ids(user: Any) -> Optional[List[str]]:
+    # getattr: duck-typed user contexts predate the field
+    ids = getattr(user, "remote_group_ids", None)
+    return list(ids) if ids is not None else None
+
+
 def snapshot_user_context(user: "UserContext") -> "UserContext":
     """Call-time snapshot of every mutable evaluation input on a UserContext.
 
@@ -627,6 +671,7 @@ def snapshot_user_context(user: "UserContext") -> "UserContext":
         forced_variations=snapshot_attributes(user.forced_variations),
         forced_features=snapshot_attributes(user.forced_features),
         overrides=snapshot_attributes(user.overrides),
+        remote_group_ids=_copy_remote_group_ids(user),
     )
 
 
@@ -815,6 +860,24 @@ def features_from_dict(features_data: Optional[Dict[str, Any]]) -> Dict[str, "Fe
                 rules=feature.get("rules", []),
                 defaultValue=feature.get("defaultValue", None),
             )
+    return out
+
+
+def features_to_dicts(features_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The payload form of a {key: feature_dict_or_Feature} mapping: Feature and
+    FeatureRule objects become the dicts they stand for, and dict features keep
+    every other field (such as metadata) as they are."""
+    out: Dict[str, Any] = {}
+    for key, feature in (features_data or {}).items():
+        if isinstance(feature, Feature):
+            out[key] = feature.to_dict()
+        elif isinstance(feature, dict) and isinstance(feature.get("rules"), list):
+            out[key] = {
+                **feature,
+                "rules": [r.to_dict() if isinstance(r, FeatureRule) else r for r in feature["rules"]],
+            }
+        else:
+            out[key] = feature
     return out
 
 

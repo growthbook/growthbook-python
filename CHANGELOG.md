@@ -1,5 +1,72 @@
 # Changelog
 
+## [4.1.1](https://github.com/growthbook/growthbook-python/compare/v4.1.0...v4.1.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* keep sticky buckets past a failing rule condition and honor null force rules ([#166](https://github.com/growthbook/growthbook-python/issues/166)) ([9ab2b3d](https://github.com/growthbook/growthbook-python/commit/9ab2b3dbf2fb77b96651fd924da21e337f3a8ba6))
+* **tracking:** default ingestor host to us-east-1.gb-ingest.com ([#167](https://github.com/growthbook/growthbook-python/issues/167)) ([e1c3b6b](https://github.com/growthbook/growthbook-python/commit/e1c3b6be6a98ee8201343e9d7c22d1bb0cbfcd90))
+* use force rule fallbackAttribute only with sticky bucketing ([#163](https://github.com/growthbook/growthbook-python/issues/163)) ([f19a1d8](https://github.com/growthbook/growthbook-python/commit/f19a1d801f89320891ae6f45e0c2b81f8dc9a6e7))
+
+## [4.1.0](https://github.com/growthbook/growthbook-python/compare/v4.0.1...v4.1.0) (2026-11-20)
+
+
+### Features
+
+* add remote saved groups (savedGroupReferencesRemote) ([#157](https://github.com/growthbook/growthbook-python/issues/157)) ([f07ce0a](https://github.com/growthbook/growthbook-python/commit/f07ce0aab71f2447d222dc89ce6676098aeff8b1))
+
+
+### Bug Fixes
+
+* allow subscription changes during experiment notifications ([#164](https://github.com/growthbook/growthbook-python/issues/164)) ([22c75d5](https://github.com/growthbook/growthbook-python/commit/22c75d5cf2f36e15d3f0440b82bd3f4635c1ebf9))
+* preserve remote-eval requests across cache invalidation ([#158](https://github.com/growthbook/growthbook-python/issues/158)) ([1ecf363](https://github.com/growthbook/growthbook-python/commit/1ecf3630bf55182567d7e5eeed009509287ead24))
+
+## [4.0.1](https://github.com/growthbook/growthbook-python/compare/v4.0.0...v4.0.1) (2026-11-12)
+
+
+### Bug Fixes
+
+* avoid quadratic regex in version parsing and pad only ASCII digits ([#159](https://github.com/growthbook/growthbook-python/issues/159)) ([96ac162](https://github.com/growthbook/growthbook-python/commit/96ac162fcad11a6d579802d071c23b12b549b1d9))
+
+## [4.0.0](https://github.com/growthbook/growthbook-python/compare/v3.2.2...v4.0.0) (2026-10-30)
+
+
+### ⚠ BREAKING CHANGES
+
+* Targeting conditions are strict about types: values are no longer converted between types, negated operators always give the opposite result of their positive form, booleans are not ordered, and version operators need two strings or two numbers. Conditions that use an operator or saved group type the SDK does not support always fail, even under $not or $nor. Only strings and numbers can be hash attributes; other values (booleans, arrays, objects, 0 and "") count as missing. Percentage rollouts no longer include one extra hash bucket. Hashing uses UTF-16 code units, like the JavaScript SDK, which changes bucketing only for ids and experiment or feature keys that contain characters outside the Basic Multilingual Plane, such as emoji. Experiments use fallbackAttribute only when sticky bucketing is enabled.
+
+### Features
+
+* add GrowthBookClient.reduce_payload and core.reduce_payload to shrink a payload to what one user needs ([6a9b3fd](https://github.com/growthbook/growthbook-python/commit/6a9b3fdd2a6b9d4ad985466ed736ffc9cbe3642a))
+* align with spec 0.12.0 (strict types, condition edge cases, bucketing, payload reduction) ([#153](https://github.com/growthbook/growthbook-python/issues/153)) ([6a9b3fd](https://github.com/growthbook/growthbook-python/commit/6a9b3fdd2a6b9d4ad985466ed736ffc9cbe3642a))
+
+
+### Bug Fixes
+
+* ignore non-ASCII digits in query string overrides ([#154](https://github.com/growthbook/growthbook-python/issues/154)) ([cbbd34b](https://github.com/growthbook/growthbook-python/commit/cbbd34bd4304111a88faf98593630edd11231ad7))
+
+## [3.2.2](https://github.com/growthbook/growthbook-python/compare/v3.2.1...v3.2.2) (2026-10-19)
+
+
+### Bug Fixes
+
+* match literal empty objects and empty-string keys correctly ([#150](https://github.com/growthbook/growthbook-python/issues/150)) ([b4d8793](https://github.com/growthbook/growthbook-python/commit/b4d87935d445813d20410138cb674fb77c52ef91))
+
+## [3.2.1](https://github.com/growthbook/growthbook-python/compare/v3.2.0...v3.2.1) (2026-10-12)
+
+
+### Bug Fixes
+
+* send tracking plugin events from the async GrowthBookClient ([#147](https://github.com/growthbook/growthbook-python/issues/147)) ([aed5f43](https://github.com/growthbook/growthbook-python/commit/aed5f433d8110d0aef539af1198f9a3f8e1ba089))
+
+## [3.2.0](https://github.com/growthbook/growthbook-python/compare/v3.1.1...v3.2.0) (2026-10-02)
+
+
+### Features
+
+* support saved group references v2 ([#143](https://github.com/growthbook/growthbook-python/issues/143)) ([6f07c49](https://github.com/growthbook/growthbook-python/commit/6f07c49f007e393d125984e3032153ec1767af8f))
+
 ## [3.1.1](https://github.com/growthbook/growthbook-python/compare/v3.1.0...v3.1.1) (2026-09-08)
 
 
