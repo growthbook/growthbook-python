@@ -12555,6 +12555,67 @@
         "source": "force",
         "ruleId": ""
       }
+    ],
+    [
+      "force rules - coverage ignores fallbackAttribute without sticky bucketing",
+      {
+        "attributes": {
+          "deviceId": "d123"
+        },
+        "features": {
+          "feature": {
+            "defaultValue": 0,
+            "rules": [
+              {
+                "force": 1,
+                "hashAttribute": "id",
+                "fallbackAttribute": "deviceId",
+                "coverage": 1
+              }
+            ]
+          }
+        }
+      },
+      "feature",
+      {
+        "value": 0,
+        "on": false,
+        "off": true,
+        "source": "defaultValue",
+        "ruleId": ""
+      }
+    ],
+    [
+      "force rules - range ignores fallbackAttribute without sticky bucketing",
+      {
+        "attributes": {
+          "deviceId": "d123"
+        },
+        "features": {
+          "feature": {
+            "defaultValue": 0,
+            "rules": [
+              {
+                "force": 1,
+                "hashAttribute": "id",
+                "fallbackAttribute": "deviceId",
+                "range": [
+                  0,
+                  1
+                ]
+              }
+            ]
+          }
+        }
+      },
+      "feature",
+      {
+        "value": 0,
+        "on": false,
+        "off": true,
+        "source": "defaultValue",
+        "ruleId": ""
+      }
     ]
   ],
   "contextualBandit": [
@@ -20257,6 +20318,120 @@
           "attributeValue": "i123",
           "assignments": {
             "feature-exp__0": "2"
+          }
+        }
+      }
+    ],
+    [
+      "force rule rollout uses fallbackAttribute with sticky bucketing",
+      {
+        "attributes": {
+          "deviceId": "d123"
+        },
+        "features": {
+          "exp1": {
+            "defaultValue": "control",
+            "rules": [
+              {
+                "force": "forced",
+                "coverage": 1,
+                "hashAttribute": "id",
+                "fallbackAttribute": "deviceId"
+              },
+              {
+                "key": "feature-exp",
+                "seed": "feature-exp",
+                "hashAttribute": "deviceId",
+                "hashVersion": 2,
+                "variations": [
+                  "control",
+                  "red",
+                  "blue"
+                ],
+                "meta": [
+                  {
+                    "key": "0"
+                  },
+                  {
+                    "key": "1"
+                  },
+                  {
+                    "key": "2"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      [],
+      "exp1",
+      null,
+      {}
+    ],
+    [
+      "force rule rollout ignores fallbackAttribute when sticky bucketing is disabled by the rule",
+      {
+        "attributes": {
+          "deviceId": "d123"
+        },
+        "features": {
+          "exp1": {
+            "defaultValue": "control",
+            "rules": [
+              {
+                "force": "forced",
+                "coverage": 1,
+                "hashAttribute": "id",
+                "fallbackAttribute": "deviceId",
+                "disableStickyBucketing": true
+              },
+              {
+                "key": "feature-exp",
+                "seed": "feature-exp",
+                "hashAttribute": "deviceId",
+                "hashVersion": 2,
+                "variations": [
+                  "control",
+                  "red",
+                  "blue"
+                ],
+                "meta": [
+                  {
+                    "key": "0"
+                  },
+                  {
+                    "key": "1"
+                  },
+                  {
+                    "key": "2"
+                  }
+                ]
+              }
+            ]
+          }
+        }
+      },
+      [],
+      "exp1",
+      {
+        "key": "1",
+        "featureId": "exp1",
+        "inExperiment": true,
+        "hashUsed": true,
+        "variationId": 1,
+        "value": "red",
+        "hashAttribute": "deviceId",
+        "hashValue": "d123",
+        "stickyBucketUsed": false,
+        "bucket": 0.6468
+      },
+      {
+        "deviceId||d123": {
+          "attributeName": "deviceId",
+          "attributeValue": "d123",
+          "assignments": {
+            "feature-exp__0": "1"
           }
         }
       }
