@@ -185,6 +185,9 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         # side by side (see `start_feature_refresh`).
         self._refresh_task: Optional[asyncio.Task[None]] = None
         self._poll_task: Optional[asyncio.Task[None]] = None
+        # Interval the running poll task uses, and whether it bypasses the
+        # cache (i.e. came from an explicit polling_interval).
+        self._poll_config: Optional[Tuple[float, bool]] = None
         self._stop_event = asyncio.Event()
         self._backoff = BackoffStrategy()
         self._feature_cache = FeatureCache()
@@ -531,6 +534,16 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         both count as failures: the wait grows from `interval` via
         `backoff_delay` and returns to `interval` on the next success."""
         if self._poll_task:
+            # One repository (and poll task) per (api_host, client_key): a
+            # later client asking for its own polling_interval doesn't get it.
+            if bypass_cache and self._poll_config != (interval, True):
+                logger.warning(
+                    "Polling for %s is already running (%s); ignoring "
+                    "polling_interval=%ss from another client on the same key",
+                    self._client_key,
+                    f"every {self._poll_config[0]}s" if self._poll_config else "default",
+                    interval,
+                )
             return
 
         async def refresh_loop() -> None:
@@ -547,15 +560,21 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                                     ttl=self._cache_ttl,
                                     force_refresh=bypass_cache,
                                 )
-                                if response is not None:
-                                    await self._handle_feature_update(response)
-                                    failures = 0
-                                else:
-                                    failures += 1
                             except Exception as e:
-                                failures += 1
+                                response = None
                                 logger.error(f"Refresh failed: {str(e)}")
                                 traceback.print_exc()
+                            if response is None:
+                                failures += 1
+                            else:
+                                # The fetch succeeded, so the CDN is reachable:
+                                # an error in update handling is logged but
+                                # doesn't back off the next poll.
+                                failures = 0
+                                try:
+                                    await self._handle_feature_update(response)
+                                except Exception:
+                                    logger.exception("Error handling polled feature update")
                     delay = backoff_delay(interval, failures) if failures else interval
                     if failures:
                         logger.warning(
@@ -569,6 +588,7 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                 # Ensure we're marked as stopped
                 self._stop_event.set()
 
+        self._poll_config = (interval, bypass_cache)
         self._poll_task = asyncio.create_task(refresh_loop())
 
     async def start_feature_refresh(
@@ -635,6 +655,7 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                 logger.error(f"Error during refresh task cleanup: {e}")
         self._refresh_task = None
         self._poll_task = None
+        self._poll_config = None
         self._backoff.reset()
         self._stop_event.clear()
 

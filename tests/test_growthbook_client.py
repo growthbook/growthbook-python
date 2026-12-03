@@ -1890,6 +1890,63 @@ async def test_polling_backs_off_when_fetch_returns_none():
     assert 10 <= sleeps[4] < 20
 
 
+@pytest.mark.asyncio
+async def test_polling_update_handler_error_does_not_back_off(caplog):
+    """The fetch succeeded, so a failing update handler must not slow polling:
+    it is logged and the next wait is the plain interval."""
+    EnhancedFeatureRepository._instances = {}
+    repo = EnhancedFeatureRepository("https://test.growthbook.io", "k5")
+    real_sleep = asyncio.sleep
+    sleeps = []
+
+    async def fake_fetch(api_host, client_key):
+        return {"features": {}, "savedGroups": {}}
+
+    async def failing_handler(response):
+        raise RuntimeError("handler bug")
+
+    async def record_sleep(delay, *args, **kwargs):
+        sleeps.append(delay)
+        if len(sleeps) == 3:
+            repo._stop_event.set()
+        await real_sleep(0)
+
+    with patch.object(repo, "_fetch_and_decode_async", side_effect=fake_fetch), \
+         patch.object(repo, "_handle_feature_update", side_effect=failing_handler), \
+         patch("growthbook.growthbook_client.asyncio.sleep", side_effect=record_sleep), \
+         caplog.at_level("ERROR", logger="growthbook"):
+        await repo._start_http_refresh(interval=10, bypass_cache=True)
+        await asyncio.wait_for(repo._poll_task, timeout=5)
+    await repo.stop_refresh()
+
+    assert sleeps == [10, 10, 10]
+    assert any(r.getMessage() == "Error handling polled feature update" for r in caplog.records)
+
+
+@pytest.mark.asyncio
+async def test_second_polling_interval_on_the_same_key_warns(caplog):
+    EnhancedFeatureRepository._instances = {}
+    repo = EnhancedFeatureRepository("https://test.growthbook.io", "k6")
+    gate = asyncio.Event()
+
+    async def blocked_fetch(api_host, client_key):
+        await gate.wait()
+        return None
+
+    with patch.object(repo, "_fetch_and_decode_async", side_effect=blocked_fetch):
+        await repo._start_http_refresh(interval=60, bypass_cache=True)
+        first_task = repo._poll_task
+        with caplog.at_level("WARNING", logger="growthbook"):
+            await repo._start_http_refresh(interval=10, bypass_cache=True)
+            # Same interval again: nothing to warn about.
+            await repo._start_http_refresh(interval=60, bypass_cache=True)
+        assert repo._poll_task is first_task
+        warnings = [r.getMessage() for r in caplog.records if "already running" in r.getMessage()]
+        assert len(warnings) == 1 and "every 60s" in warnings[0], warnings
+        await repo.stop_refresh()
+    assert repo._poll_config is None
+
+
 def test_polling_interval_validation():
     from growthbook.common_types import validate_polling_interval as v
 

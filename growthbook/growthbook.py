@@ -98,14 +98,20 @@ def backoff_delay(base: float, attempt: int, cap: float = MAX_REFRESH_BACKOFF_SE
     """Exponential backoff with proportional jitter.
 
     `attempt` is the number of consecutive failures so far (1 for the first).
-    Jitter is proportional rather than a flat window so that many clients
-    retrying the same host spread out instead of re-colliding on the next tick.
+    The base delay doubles per attempt up to `max(cap, base)`; jitter then
+    scales it by 1-2x, so the wait is between that value and twice it. Jitter
+    is proportional rather than a flat window so that many clients retrying the
+    same host spread out instead of re-colliding on the next tick.
     """
     # Never below the configured interval: with an interval above the cap,
     # clipping to the cap would retry a failing host more often than a healthy
     # one is polled.
     cap = max(cap, base)
-    delay = min(base * (2 ** max(attempt - 1, 0)), cap)
+    # Bound the exponent: failures keep counting through a long outage, and
+    # base * 2**n raises OverflowError once 2**n no longer fits in a float
+    # (n >= 1024). 2**64 already exceeds any cap for a positive base.
+    exponent = min(max(attempt - 1, 0), 64)
+    delay = min(base * (2 ** exponent), cap)
     return float(delay * (1 + random.random()))
 
 
@@ -421,6 +427,9 @@ class FeatureRepository(object):
         # destroying a short-lived instance (one per request is the documented
         # pattern) stopped refreshes for a long-lived instance on the same key.
         self._refresh_owners: Dict[Tuple[str, str], int] = {}
+        # Interval each poller runs at, so a caller joining with a different
+        # one can be warned that the first caller's settings win.
+        self._refresh_intervals: Dict[Tuple[str, str], float] = {}
         self._refresh_lock = threading.Lock()
         
         # ETag cache for bandwidth optimization
@@ -873,13 +882,23 @@ class FeatureRepository(object):
         with self._refresh_lock:
             stop_event = self._refresh_stop_events.get(poller_key)
             if stop_event is not None:
-                # Already polling for this key
+                # Already polling for this key: the running poller's interval,
+                # ttl and decryption key stay in effect.
+                running = self._refresh_intervals.get(poller_key)
+                if running is not None and running != interval:
+                    logger.warning(
+                        "Background refresh for %s already runs every %ss; "
+                        "ignoring the requested %ss (the first instance's "
+                        "settings apply to every instance on this key)",
+                        client_key, running, interval,
+                    )
                 self._refresh_owners[poller_key] = self._refresh_owners.get(poller_key, 0) + 1
                 return stop_event
 
             stop_event = threading.Event()
             self._refresh_stop_events[poller_key] = stop_event
             self._refresh_owners[poller_key] = 1
+            self._refresh_intervals[poller_key] = interval
             thread = threading.Thread(
                 target=self._background_refresh_worker,
                 args=(api_host, client_key, decryption_key, ttl, interval, stop_event),
@@ -908,6 +927,7 @@ class FeatureRepository(object):
     def _pop_poller(self, poller_key: Tuple[str, str]) -> Optional[threading.Thread]:
         # Caller holds _refresh_lock.
         self._refresh_owners.pop(poller_key, None)
+        self._refresh_intervals.pop(poller_key, None)
         event = self._refresh_stop_events.pop(poller_key, None)
         if event is not None:
             event.set()

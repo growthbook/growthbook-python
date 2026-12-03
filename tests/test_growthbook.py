@@ -2308,6 +2308,40 @@ def test_backoff_never_waits_less_than_the_interval():
             assert base <= delay <= base * 2, (base, attempt, delay)
 
 
+def test_backoff_does_not_overflow_after_many_failures():
+    # Failures keep counting through a long outage (e.g. a wrong client key
+    # answering 404 forever). base * 2**n used to raise OverflowError once n
+    # reached 1024, which made the sync worker spin and ended async polling.
+    from growthbook.growthbook import backoff_delay, MAX_REFRESH_BACKOFF_SECONDS
+
+    for attempt in (1025, 5000, 10**6):
+        delay = backoff_delay(60.0, attempt)
+        assert MAX_REFRESH_BACKOFF_SECONDS <= delay <= MAX_REFRESH_BACKOFF_SECONDS * 2
+
+
+def test_joining_a_poller_with_another_interval_warns(mocker, caplog):
+    mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    poller_key = (SWR_HOST, "mixed-key")
+    try:
+        a = _swr_instance("mixed-key", stale_ttl=3600)
+        with caplog.at_level("WARNING", logger="growthbook"):
+            b = _swr_instance("mixed-key", stale_ttl=30)
+        assert any("already runs every 3600.0s" in r.getMessage() for r in caplog.records)
+        # The running poller keeps the first instance's interval.
+        assert feature_repo._refresh_intervals[poller_key] == 3600.0
+
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="growthbook"):
+            c = _swr_instance("mixed-key", stale_ttl=3600)
+        assert not [r for r in caplog.records if "already runs" in r.getMessage()]
+        for gb in (a, b, c):
+            gb.destroy()
+        assert poller_key not in feature_repo._refresh_intervals
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
 def test_background_refresh_backoff_is_capped_and_resets():
     from growthbook.growthbook import backoff_delay, MAX_REFRESH_BACKOFF_SECONDS
 
