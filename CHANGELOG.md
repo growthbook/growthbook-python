@@ -1,5 +1,34 @@
 # Changelog
 
+## [4.1.1](https://github.com/growthbook/growthbook-python/compare/v4.1.0...v4.1.1) (2026-12-03)
+
+
+### Bug Fixes
+
+* keep sticky buckets past a failing rule condition and honor null force rules ([#166](https://github.com/growthbook/growthbook-python/issues/166)) ([9ab2b3d](https://github.com/growthbook/growthbook-python/commit/9ab2b3dbf2fb77b96651fd924da21e337f3a8ba6))
+* **tracking:** default ingestor host to us-east-1.gb-ingest.com ([#167](https://github.com/growthbook/growthbook-python/issues/167)) ([e1c3b6b](https://github.com/growthbook/growthbook-python/commit/e1c3b6be6a98ee8201343e9d7c22d1bb0cbfcd90))
+* use force rule fallbackAttribute only with sticky bucketing ([#163](https://github.com/growthbook/growthbook-python/issues/163)) ([f19a1d8](https://github.com/growthbook/growthbook-python/commit/f19a1d801f89320891ae6f45e0c2b81f8dc9a6e7))
+
+## [4.1.0](https://github.com/growthbook/growthbook-python/compare/v4.0.1...v4.1.0) (2026-11-20)
+
+
+### Features
+
+* add remote saved groups (savedGroupReferencesRemote) ([#157](https://github.com/growthbook/growthbook-python/issues/157)) ([f07ce0a](https://github.com/growthbook/growthbook-python/commit/f07ce0aab71f2447d222dc89ce6676098aeff8b1))
+
+
+### Bug Fixes
+
+* allow subscription changes during experiment notifications ([#164](https://github.com/growthbook/growthbook-python/issues/164)) ([22c75d5](https://github.com/growthbook/growthbook-python/commit/22c75d5cf2f36e15d3f0440b82bd3f4635c1ebf9))
+* preserve remote-eval requests across cache invalidation ([#158](https://github.com/growthbook/growthbook-python/issues/158)) ([1ecf363](https://github.com/growthbook/growthbook-python/commit/1ecf3630bf55182567d7e5eeed009509287ead24))
+
+## [4.0.1](https://github.com/growthbook/growthbook-python/compare/v4.0.0...v4.0.1) (2026-11-12)
+
+
+### Bug Fixes
+
+* avoid quadratic regex in version parsing and pad only ASCII digits ([#159](https://github.com/growthbook/growthbook-python/issues/159)) ([96ac162](https://github.com/growthbook/growthbook-python/commit/96ac162fcad11a6d579802d071c23b12b549b1d9))
+
 ## [4.0.0](https://github.com/growthbook/growthbook-python/compare/v3.2.2...v4.0.0) (2026-10-30)
 
 
