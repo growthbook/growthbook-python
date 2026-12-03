@@ -387,8 +387,9 @@ as is, including its retry policy; only the timeouts are applied per request.
 Retries are disabled only on the pool the SDK creates itself.
 
 **Upgrading:** requests used to wait indefinitely (sync) or up to 300 seconds
-(async) by default. To keep that behavior, pass `request_timeout=None`, or set
-`feature_repo.request_timeout = None` once for the whole process.
+(async) by default. To keep that behavior, use `GrowthBook(request_timeout=None)`
+or `GrowthBookClient(Options(request_timeout=None))`. For sync clients only,
+you can also set `feature_repo.request_timeout = None` once for the whole process.
 
 #### Retries
 
@@ -652,7 +653,7 @@ gb = GrowthBook(
   plugins=[
     request_context_plugin(),  # Extracts request data
     growthbook_tracking_plugin(
-      ingestor_host="https://gb-ingest.growthbook.io",
+      ingestor_host="https://us-east-1.gb-ingest.com",
       # Optional: Add custom tracking callback
       additional_callback=my_custom_tracker
     )
