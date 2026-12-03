@@ -1201,9 +1201,13 @@ class GrowthBookClient:
     async def _finish_initialization(self, features: Dict[str, Any]) -> None:
         """Install the first payload and start refreshing. Shared by a
         successful initialize(), a successful background retry and a
-        refresh_features() after a failed initialize(); only the first of
-        them registers the callback and starts refreshing."""
+        refresh_features() after a failed initialize(); each cancels a pending
+        retry, and only the first registers the callback and starts
+        refreshing."""
         assert self._features_repository is not None
+        # Whichever path got here first, a pending retry of the initial load
+        # has nothing left to do. No-op when called from the retry itself.
+        await self._cancel_init_retry()
         # Create global context with initial features
         await self._feature_update_callback(features)
         if self._refresh_started:
@@ -1275,8 +1279,6 @@ class GrowthBookClient:
         features = await self._load_global_features(force_refresh=force_refresh)
         if not features:
             return False
-        if not self._refresh_started:
-            await self._cancel_init_retry()
         await self._finish_initialization(features)
         return True
 

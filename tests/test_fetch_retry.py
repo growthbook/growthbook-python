@@ -65,10 +65,11 @@ def retry_thread(key=KEY):
 
 
 def join_retry_thread(key=KEY):
+    # A finished worker removes its own entry, so a missing one has ended.
     thread = retry_thread(key)
-    assert thread is not None
-    thread.join(timeout=3)
-    assert not thread.is_alive()
+    if thread is not None:
+        thread.join(timeout=3)
+        assert not thread.is_alive()
 
 
 class FakeResponse:
@@ -175,6 +176,8 @@ def test_retry_log_line(caplog):
     {"max_fetch_retries": True},
     {"fetch_retry_max_delay": 0},
     {"fetch_retry_max_delay": "16"},
+    {"fetch_retry_max_delay": float("nan")},
+    {"fetch_retry_max_delay": float("inf")},
 ])
 def test_invalid_retry_options_fail_at_construction(kwargs):
     with pytest.raises(ValueError):
@@ -381,8 +384,31 @@ def test_a_destroyed_instance_neither_receives_nor_starts_retries():
 
     with patch.object(feature_repo, "_fetch_features", return_value=None):
         destroyed.load_features()
-    assert not retry_thread().is_alive()
+    assert retry_thread() is None
     alive.destroy()
+
+
+def test_a_destroyed_instance_ignores_an_update_already_dispatched():
+    # The loop snapshots the callbacks before calling them, so destroy() can
+    # remove one after the snapshot; the instance used to ingest the payload
+    # anyway and get its features back after cleanup.
+    gb = make_gb()
+    callback = gb._on_feature_update
+    gb.destroy()
+    callback(PAYLOAD)
+    assert gb.get_features() == {}
+
+
+def test_a_finished_loop_is_forgotten():
+    # Finished workers stayed in _fetch_retry_threads until
+    # stop_fetch_retries(), one per key that ever failed.
+    with patch.object(feature_repo, "_fetch_features", return_value=None), \
+         patch("growthbook.growthbook.fetch_retry_delay", return_value=FAST):
+        gb = make_gb(max_fetch_retries=1)
+        gb.load_features()
+        join_retry_thread()
+    assert KEY not in feature_repo._fetch_retry_threads
+    gb.destroy()
 
 
 def test_the_loop_stops_once_every_instance_is_destroyed():
@@ -554,6 +580,26 @@ async def test_async_retries_stop_after_max_attempts():
         assert await client.initialize() is False
         await asyncio.wait_for(client._init_retry_task, timeout=2)
         assert load.await_count == 1 + 2
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_a_successful_second_initialize_cancels_the_pending_retry():
+    # The first call's retry kept making forced requests after a later
+    # initialize() had succeeded.
+    load = AsyncMock(side_effect=[None, PAYLOAD])
+    with patch.object(EnhancedFeatureRepository, "load_features_async", load), \
+         patch.object(EnhancedFeatureRepository, "start_feature_refresh", new_callable=AsyncMock), \
+         patch("growthbook.growthbook_client.fetch_retry_delay", return_value=30):
+        client = GrowthBookClient(client_options())
+        assert await client.initialize() is False
+        retry = client._init_retry_task
+        assert retry is not None and not retry.done()
+
+        assert await client.initialize() is True
+
+        assert retry.cancelled()
+        assert client._init_retry_task is None
         await client.close()
 
 

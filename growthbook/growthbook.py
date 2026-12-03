@@ -1146,6 +1146,26 @@ class FeatureRepository(object):
         max_delay: float,
         stop: threading.Event,
     ) -> None:
+        try:
+            self._run_fetch_retries(api_host, client_key, decryption_key, ttl, total, max_delay, stop)
+        finally:
+            # Drop this worker's entry so finished loops don't accumulate per
+            # key; a newer worker may already own the entry, so check first.
+            key = (api_host, client_key)
+            with self._fetch_retry_lock:
+                if self._fetch_retry_threads.get(key) is threading.current_thread():
+                    del self._fetch_retry_threads[key]
+
+    def _run_fetch_retries(
+        self,
+        api_host: str,
+        client_key: str,
+        decryption_key: str,
+        ttl: int,
+        total: int,
+        max_delay: float,
+        stop: threading.Event,
+    ) -> None:
         for attempt in range(1, total + 1):
             delay = fetch_retry_delay(attempt, max_delay)
             log_fetch_retry(attempt, total, delay)
@@ -1496,7 +1516,15 @@ class GrowthBook(object):
 
     def _on_feature_update(self, features_data: Dict[str, Any]) -> None:
         """Callback to handle automatic feature updates from FeatureRepository"""
-        if features_data:
+        if not features_data:
+            return
+        # destroy() sets _destroyed under the same lock, so an update that was
+        # already dispatched when destroy() ran can't repopulate a destroyed
+        # instance: it either finishes before destroy() clears the state or
+        # sees _destroyed and drops the payload.
+        with self._payload_lock:
+            if self._destroyed:
+                return
             self._ingest_payload(features_data)
 
     def _ingest_payload(self, data: Dict[str, Any]) -> None:
@@ -1782,8 +1810,10 @@ class GrowthBook(object):
         # A destroyed instance starts no new fetch retries. A loop already
         # running is shared with other instances on the key and keeps going;
         # this instance's feature-update callback is removed below, so it
-        # never ingests that loop's result.
-        self._destroyed = True
+        # never ingests that loop's result. Set under the payload lock so an
+        # update already in flight finishes first or sees the flag.
+        with self._payload_lock:
+            self._destroyed = True
 
         try:
             # Clean up plugins

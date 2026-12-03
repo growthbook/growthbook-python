@@ -58,7 +58,12 @@ def validate_fetch_retry_options(max_retries: Any, max_delay: Any) -> None:
         raise ValueError(
             f"max_fetch_retries must be a non-negative integer, got {max_retries!r}"
         )
-    if isinstance(max_delay, bool) or not isinstance(max_delay, (int, float)) or max_delay <= 0:
+    if (
+        isinstance(max_delay, bool)
+        or not isinstance(max_delay, (int, float))
+        or not math.isfinite(max_delay)
+        or max_delay <= 0
+    ):
         raise ValueError(
             f"fetch_retry_max_delay must be a positive number of seconds, got {max_delay!r}"
         )
