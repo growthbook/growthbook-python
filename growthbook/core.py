@@ -1,6 +1,7 @@
 import inspect
 import logging
 import math
+import numbers
 import re
 import json
 import warnings
@@ -313,7 +314,8 @@ def isOperatorObject(obj: Any) -> bool:
     return isinstance(obj, dict) and all(key.startswith("$") for key in obj.keys())
 
 def _is_numeric(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    # numbers.Number also covers Decimal, Fraction and numpy scalars
+    return isinstance(v, numbers.Number) and not isinstance(v, (bool, complex))
 
 def getType(attributeValue: Any) -> str:
     if attributeValue is None:
@@ -462,9 +464,11 @@ def compare(val1: Any, val2: Any) -> int:
     # "0 if neither > nor <" fallthrough below would wrongly report equal.
     # Raise instead — callers' existing exception handling gives the right
     # truth value: $eq=False, $ne=True, $lt/$lte/$gt/$gte=False.
-    if isinstance(val1, float) and math.isnan(val1):
+    # (NaN is the only number not equal to itself; this also covers Decimal NaN,
+    # which would otherwise raise InvalidOperation on ordering.)
+    if _is_numeric(val1) and val1 != val1:
         raise ValueError("NaN")
-    if isinstance(val2, float) and math.isnan(val2):
+    if _is_numeric(val2) and val2 != val2:
         raise ValueError("NaN")
 
     utf16 = _compare_non_ascii_strings(val1, val2)
