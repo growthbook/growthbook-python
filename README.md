@@ -344,7 +344,7 @@ Here's a full example:
 gb = GrowthBook(
   api_host = "https://cdn.growthbook.io",
   client_key = "sdk-abc123",
-  # How long to cache features in seconds (Optional, default 60s)
+  # How long to cache features in seconds (optional, default 600s)
   cache_ttl = 60,
 )
 gb.load_features()
@@ -463,7 +463,7 @@ The GrowthBook constructor has the following parameters:
 - **api_host** (`str`) - The GrowthBook API host to fetch feature flags from. Defaults to `https://cdn.growthbook.io`
 - **client_key** (`str`) - The client key that will be passed to the API Host to fetch feature flags
 - **decryption_key** (`str`) - If the GrowthBook API endpoint has encryption enabled, specify the decryption key here
-- **cache_ttl** (`int`) - How long to cache features in-memory from the GrowthBook API (seconds, default `60`)
+- **cache_ttl** (`int`) - How long to cache features in memory, in seconds (default `600` for `GrowthBook`; `60` for the async client's `Options`)
 - **features** (`dict`) - Feature definitions from the GrowthBook API (only required if `client_key` is not specified)
 - **forced_variations** (`dict`) - Dictionary of forced experiment variations (used for QA)
 
