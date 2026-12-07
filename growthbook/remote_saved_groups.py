@@ -170,10 +170,11 @@ def with_remote_group_ids(attributes: Dict[str, Any], remote_group_ids: Optional
 def _to_lookup_values(value: Any) -> List[str]:
     """Each item of a list is looked up. Numbers use JS `String(value)`, the same
     form the loader stores them in."""
-    from .core import _js_number_to_string  # core imports this module
+    from .core import _js_number_to_string, _to_native_number  # core imports this module
 
     out: List[str] = []
     for v in value if isinstance(value, list) else [value]:
+        v = _to_native_number(v)
         if isinstance(v, str):
             out.append(v)
         elif isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v):
