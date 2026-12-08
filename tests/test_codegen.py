@@ -90,6 +90,27 @@ class TestExtractFeatureTypes:
         with pytest.raises(ValueError, match="decrypt"):
             extract_feature_types(payload, "payload")
 
+    @pytest.mark.parametrize(
+        "features, expected",
+        [
+            ({"encryptedFeatures": {"defaultValue": True}}, {"encryptedFeatures": "bool"}),
+            (
+                {"encryptedFeatures": {"defaultValue": True}, "checkout": {"defaultValue": "control"}},
+                {"checkout": "str", "encryptedFeatures": "bool"},
+            ),
+        ],
+    )
+    def test_bare_feature_named_encrypted_features(self, features, expected):
+        assert extract_feature_types(features) == expected
+
+    def test_forced_payload_rejects_encrypted_feature_definition(self):
+        with pytest.raises(ValueError, match="decrypt"):
+            extract_feature_types({"encryptedFeatures": {"defaultValue": True}}, "payload")
+
+    def test_malformed_encrypted_payload_is_not_a_bare_feature_map(self):
+        with pytest.raises(ValueError, match="decrypt"):
+            extract_feature_types({"status": 200, "encryptedFeatures": {}})
+
 
 def _encrypt_features(features: dict, key_b64: str) -> str:
     """Test-only inverse of growthbook.decrypt (AES-128-CBC, iv.ct base64)."""

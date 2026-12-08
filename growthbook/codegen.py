@@ -126,9 +126,19 @@ def extract_feature_types(
     """
     if payload_format not in ("auto", "payload", "map"):
         raise ValueError(f"unknown payload_format: {payload_format!r}")
-    if payload_format != "map" and "encryptedFeatures" in payload and "features" not in payload:
+    if (
+        payload_format != "map"
+        and "encryptedFeatures" in payload
+        and "features" not in payload
+        and (
+            payload_format == "payload"
+            or not all(isinstance(definition, dict) for definition in payload.values())
+        )
+    ):
         # Without this check the encrypted blob's sibling keys (status,
         # dateUpdated, ...) would be emitted as fake Any-typed feature keys.
+        # A bare map can also have a feature named "encryptedFeatures";
+        # object-valued feature definitions are not encrypted endpoint data.
         raise ValueError(
             "payload contains encryptedFeatures but no plaintext features: "
             "decrypt it first (pass --decryption-key to the CLI)"
