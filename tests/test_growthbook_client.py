@@ -1414,6 +1414,53 @@ async def test_failed_async_tracking_callback_is_retried(first_error):
             assert calls == ["exp", "exp"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("started", [True, False])
+async def test_externally_cancelled_async_tracking_callback_is_retried(started):
+    """A tracking task cancelled from outside (loop shutdown, task-group
+    teardown) must be un-deduped, whether or not the coroutine had started."""
+    calls = []
+    release = asyncio.Event()
+
+    async def tracker(experiment, result, user_context):
+        calls.append(experiment.key)
+        await release.wait()
+
+    EnhancedFeatureRepository._instances = {}
+    opts = Options(
+        api_host="https://localhost.growthbook.io",
+        client_key="test-key",
+        on_experiment_viewed=tracker,
+    )
+
+    with patch('growthbook.FeatureRepository.load_features_async',
+               new_callable=AsyncMock, return_value=STICKY_WRITE_FEATURES), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.start_feature_refresh',
+               new_callable=AsyncMock), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.stop_refresh',
+               new_callable=AsyncMock):
+        async with GrowthBookClient(opts) as client:
+            user = UserContext(attributes={"id": "user-1"})
+
+            await client.eval_feature("exp-feature", user)
+            if started:
+                await asyncio.sleep(0)  # let the tracker start and block
+            # Still pending -> deduped
+            await client.eval_feature("exp-feature", user)
+            assert calls == (["exp"] if started else [])
+
+            for fut in list(client._callback_tasks):
+                fut.cancel()
+            await asyncio.gather(*list(client._callback_tasks), return_exceptions=True)
+
+            # Cancelled -> retried on the next eval
+            release.set()
+            await client.eval_feature("exp-feature", user)
+            while client._callback_tasks:
+                await asyncio.gather(*list(client._callback_tasks), return_exceptions=True)
+            assert calls == (["exp", "exp"] if started else ["exp"])
+
+
 async def getTrackingMock(client: GrowthBookClient):
     """Helper function to mock tracking for tests"""
     calls = []
