@@ -759,8 +759,8 @@ class GrowthBookClient:
         awaited here; it is scheduled fire-and-forget on the running loop
         (drained in close()). Sync exceptions propagate to the caller's
         existing try/except. `on_error` fires if the SCHEDULED coroutine
-        fails or cannot be scheduled — sync failures don't need it because
-        they propagate."""
+        fails, is cancelled, or cannot be scheduled — sync failures don't
+        need it because they propagate."""
         result = callback(*args, **(kwargs or {}))
         if inspect.isawaitable(result):
             try:
@@ -775,7 +775,7 @@ class GrowthBookClient:
             fut = asyncio.ensure_future(result)
             if on_error is not None:
                 def _fire_on_error(f: "asyncio.Future[Any]") -> None:
-                    if not f.cancelled() and f.exception():
+                    if f.cancelled() or f.exception() is not None:
                         on_error()
                 fut.add_done_callback(_fire_on_error)
             self._spawn_tracked(fut, self._callback_tasks, f"Error in {what} callback")
@@ -796,9 +796,11 @@ class GrowthBookClient:
                         (),
                         "tracking",
                         # An async tracking callback is deduped at schedule
-                        # time; if it later fails, un-mark so the impression
-                        # is retried on the next eval — same retry semantics
-                        # as a sync callback that raises.
+                        # time; if it later fails or is cancelled, un-mark so
+                        # the impression is retried on the next eval — same
+                        # retry semantics as a sync callback that raises.
+                        # Delivery is at-least-once: a callback cancelled
+                        # after the exposure was sent is sent again.
                         on_error=lambda: self._untrack(key),
                         # Tracking callbacks are invoked by keyword (same
                         # contract as the sync client): implementations must
