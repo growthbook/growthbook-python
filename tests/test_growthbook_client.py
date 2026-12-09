@@ -1368,7 +1368,8 @@ async def test_async_user_callbacks_are_scheduled_and_drained():
 
 
 @pytest.mark.asyncio
-async def test_failed_async_tracking_callback_is_retried():
+@pytest.mark.parametrize("first_error", [RuntimeError, asyncio.CancelledError])
+async def test_failed_async_tracking_callback_is_retried(first_error):
     """An async on_experiment_viewed that fails must be un-deduped so the
     impression fires again on the next eval (parity with sync callbacks,
     whose exceptions also leave the event unmarked)."""
@@ -1377,7 +1378,7 @@ async def test_failed_async_tracking_callback_is_retried():
     async def flaky_tracker(experiment, result, user_context):
         calls.append(experiment.key)
         if len(calls) == 1:
-            raise RuntimeError("collector down")
+            raise first_error("collector down")
 
     EnhancedFeatureRepository._instances = {}
     opts = Options(
