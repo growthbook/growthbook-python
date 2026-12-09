@@ -775,7 +775,7 @@ class GrowthBookClient:
             fut = asyncio.ensure_future(result)
             if on_error is not None:
                 def _fire_on_error(f: "asyncio.Future[Any]") -> None:
-                    if not f.cancelled() and f.exception():
+                    if f.cancelled() or f.exception() is not None:
                         on_error()
                 fut.add_done_callback(_fire_on_error)
             self._spawn_tracked(fut, self._callback_tasks, f"Error in {what} callback")
