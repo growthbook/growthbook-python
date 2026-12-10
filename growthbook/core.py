@@ -1,9 +1,11 @@
 import inspect
 import logging
 import math
+import numbers
 import re
 import json
 import warnings
+from decimal import Decimal
 from functools import lru_cache
 
 from urllib.parse import urlparse, parse_qs
@@ -313,7 +315,23 @@ def isOperatorObject(obj: Any) -> bool:
     return isinstance(obj, dict) and all(key.startswith("$") for key in obj.keys())
 
 def _is_numeric(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    # numbers.Real also covers Fraction and numpy scalars, but not Decimal
+    return isinstance(v, (numbers.Real, Decimal)) and not isinstance(v, bool)
+
+def _to_native_number(v: Any) -> Any:
+    """Turn a Decimal, Fraction or numpy number into the int or float it would
+    be in JSON, so it compares and hashes like in JS. Other values are unchanged."""
+    if isinstance(v, (int, float)) or not _is_numeric(v):
+        return v
+    if isinstance(v, numbers.Integral):
+        return int(v)
+    # float() raises on a signaling NaN, as does any comparison with one
+    if isinstance(v, Decimal) and v.is_nan():
+        return math.nan
+    try:
+        return float(v)
+    except OverflowError:
+        return math.inf if v > 0 else -math.inf
 
 def getType(attributeValue: Any) -> str:
     if attributeValue is None:
@@ -343,7 +361,9 @@ def getPath(attributes: Dict[str, Any], path: str) -> Any:
             current = current[int(segment)]
         else:
             return None
-    return current
+    if isinstance(current, list):
+        return [_to_native_number(v) for v in current]
+    return _to_native_number(current)
 
 def _is_array_index(key: str, length: int) -> bool:
     """Whether `key` is a canonical index below `length`, such as "0" but not "01" or "-0"."""
@@ -407,6 +427,7 @@ def _js_key_order(obj: Dict[Any, Any]) -> List[Any]:
 
 def _json_value(v: Any) -> Any:
     """JSON.stringify writes NaN and Infinity as null"""
+    v = _to_native_number(v)
     return None if isinstance(v, float) and not math.isfinite(v) else v
 
 def _is_orderable(a: Any, b: Any) -> bool:
@@ -795,6 +816,7 @@ def _is_hashable(value: Any) -> bool:
     Only non-empty strings and finite, non-zero numbers count. Booleans never
     do, even though `bool` is a subclass of `int`.
     """
+    value = _to_native_number(value)
     if isinstance(value, str):
         return value != ""
     if isinstance(value, bool):
@@ -809,6 +831,7 @@ def _is_hashable(value: Any) -> bool:
 
 def _hash_string(value: Any) -> str:
     """Format a hashable attribute value the way JS `String()` does."""
+    value = _to_native_number(value)
     if isinstance(value, str):
         return value
     if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -832,11 +855,11 @@ def _getOrigHashValue(
     val: Any = ""
 
     if _is_hashable(attributes.get(actual_attr)):
-        val = attributes[actual_attr]
+        val = _to_native_number(attributes[actual_attr])
 
     # If no match, try fallback
     if not val and fallbackAttr and _is_hashable(attributes.get(fallbackAttr)):
-        val = attributes[fallbackAttr]
+        val = _to_native_number(attributes[fallbackAttr])
         actual_attr = fallbackAttr
 
     return (actual_attr, val)
