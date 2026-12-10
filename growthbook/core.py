@@ -949,7 +949,7 @@ def getQueryStringOverride(id: str, url: str, numVariations: int) -> Optional[in
         return None
     if not res.query:
         return None
-    qs = parse_qs(res.query)
+    qs = parse_qs(res.query, keep_blank_values=True)
     if id not in qs:
         return None
     variation = qs[id][0]
