@@ -6,6 +6,7 @@ More info at https://www.growthbook.io
 """
 import atexit
 import json
+import random
 import threading
 import logging
 import warnings
@@ -42,6 +43,7 @@ from .common_types import (
     features_from_dict,
     tracking_dedupe_key,
     tracking_user_context,
+    validate_polling_interval,
     validate_remote_eval_options,
 )
 
@@ -85,6 +87,33 @@ def decrypt(encrypted_str: str, key_str: str) -> str:
     bytestring = unpadder.update(decrypted) + unpadder.finalize()
 
     return bytestring.decode("utf-8")
+
+# Ceiling for background-refresh backoff. Matches the reference SDK: long
+# enough that a dead CDN stops costing traffic, short enough that recovery is
+# noticed within a few minutes.
+MAX_REFRESH_BACKOFF_SECONDS = 300
+
+
+def backoff_delay(base: float, attempt: int, cap: float = MAX_REFRESH_BACKOFF_SECONDS) -> float:
+    """Exponential backoff with proportional jitter.
+
+    `attempt` is the number of consecutive failures so far (1 for the first).
+    The base delay doubles per attempt up to `max(cap, base)`; jitter then
+    scales it by 1-2x, so the wait is between that value and twice it. Jitter
+    is proportional rather than a flat window so that many clients retrying the
+    same host spread out instead of re-colliding on the next tick.
+    """
+    # Never below the configured interval: with an interval above the cap,
+    # clipping to the cap would retry a failing host more often than a healthy
+    # one is polled.
+    cap = max(cap, base)
+    # Bound the exponent: failures keep counting through a long outage, and
+    # base * 2**n raises OverflowError once 2**n no longer fits in a float
+    # (n >= 1024). 2**64 already exceeds any cap for a positive base.
+    exponent = min(max(attempt - 1, 0), 64)
+    delay = min(base * (2 ** exponent), cap)
+    return float(delay * (1 + random.random()))
+
 
 class AbstractFeatureCache(ABC):
     @abstractmethod
@@ -384,11 +413,34 @@ class FeatureRepository(object):
         self.http_connect_timeout: Optional[int] = None
         self.http_read_timeout: Optional[int] = None
         self.sse_client: Optional[SSEClient] = None
-        self._feature_update_callbacks: List[Callable[[Dict[str, Any]], None]] = []
+        # (callback, connection) pairs. The list is shared by every SDK
+        # connection in the process, and each key's poller delivers its own
+        # payload, so a keyed callback only hears from its own connection; a
+        # None connection hears all of them. Kept as pairs rather than a dict
+        # so callbacks don't have to be hashable.
+        self._feature_update_callbacks: List[
+            Tuple[Callable[[Dict[str, Any]], None], Optional[Tuple[str, str]]]
+        ] = []
+        # add/remove find an entry and then change it by index; without the
+        # lock, instances destroyed from two threads could shift the list in
+        # between and drop a live client's callback.
+        self._callbacks_lock = threading.Lock()
         
         # Background refresh support
-        self._refresh_thread: Optional[threading.Thread] = None
-        self._refresh_stop_event = threading.Event()
+        # One poller per (api_host, client_key). A single shared thread meant
+        # the second SDK connection in a process silently got no refreshes at
+        # all: start_background_refresh() returned early because *a* thread was
+        # already running, regardless of which key it was polling for.
+        self._refresh_threads: Dict[Tuple[str, str], threading.Thread] = {}
+        self._refresh_stop_events: Dict[Tuple[str, str], threading.Event] = {}
+        # Every instance on a key shares its poller, so the poller counts its
+        # owners and stops when the last one releases it. Without the count,
+        # destroying a short-lived instance (one per request is the documented
+        # pattern) stopped refreshes for a long-lived instance on the same key.
+        self._refresh_owners: Dict[Tuple[str, str], int] = {}
+        # Interval each poller runs at, so a caller joining with a different
+        # one can be warned that the first caller's settings win.
+        self._refresh_intervals: Dict[Tuple[str, str], float] = {}
         self._refresh_lock = threading.Lock()
         
         # ETag cache for bandwidth optimization
@@ -406,19 +458,51 @@ class FeatureRepository(object):
     def save_in_cache(self, key: str, res: Dict[str, Any], ttl: int = 600) -> None:
         self.cache.set(key, res, ttl)
 
-    def add_feature_update_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
-        """Add a callback to be notified when features are updated due to cache expiry"""
-        if callback not in self._feature_update_callbacks:
-            self._feature_update_callbacks.append(callback)
+    def add_feature_update_callback(
+        self,
+        callback: Callable[[Dict[str, Any]], None],
+        api_host: Optional[str] = None,
+        client_key: Optional[str] = None,
+    ) -> None:
+        """Add a callback to be notified when features are updated due to cache expiry.
+
+        Pass api_host/client_key to receive only that connection's updates;
+        without them the callback hears every connection, as before."""
+        connection = (api_host, client_key) if api_host is not None and client_key is not None else None
+        with self._callbacks_lock:
+            for i, (existing, _) in enumerate(self._feature_update_callbacks):
+                # Same identity-then-equality match as the `in` check this replaced.
+                if existing is callback or existing == callback:
+                    self._feature_update_callbacks[i] = (existing, connection)
+                    return
+            self._feature_update_callbacks.append((callback, connection))
 
     def remove_feature_update_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         """Remove a feature update callback"""
-        if callback in self._feature_update_callbacks:
-            self._feature_update_callbacks.remove(callback)
+        with self._callbacks_lock:
+            for i, (existing, _) in enumerate(self._feature_update_callbacks):
+                if existing is callback or existing == callback:
+                    del self._feature_update_callbacks[i]
+                    return
 
-    def _notify_feature_update_callbacks(self, features_data: Dict[str, Any]) -> None:
-        """Notify all registered callbacks about feature updates"""
-        for callback in self._feature_update_callbacks:
+    def _notify_feature_update_callbacks(
+        self,
+        features_data: Dict[str, Any],
+        api_host: Optional[str] = None,
+        client_key: Optional[str] = None,
+    ) -> None:
+        """Notify registered callbacks about feature updates.
+
+        With api_host/client_key, callbacks registered for another connection
+        are skipped; unkeyed callbacks always hear the update."""
+        source = (api_host, client_key) if api_host is not None and client_key is not None else None
+        # Snapshot under the lock, call outside it: a callback may add or
+        # remove callbacks itself.
+        with self._callbacks_lock:
+            callbacks = list(self._feature_update_callbacks)
+        for callback, target in callbacks:
+            if source is not None and target is not None and target != source:
+                continue
             try:
                 callback(features_data)
             except Exception as e:
@@ -461,7 +545,7 @@ class FeatureRepository(object):
                 # per-instance/per-user, so broadcasting would cross-pollute
                 # other GrowthBook instances sharing this singleton repo.
                 if not remote_eval:
-                    self._notify_feature_update_callbacks(res)
+                    self._notify_feature_update_callbacks(res, api_host, client_key)
                 return res
         return cached
 
@@ -492,7 +576,7 @@ class FeatureRepository(object):
                 self.cache.set(key, res, ttl)
                 logger.debug("Fetched features from API, stored in cache")
                 if not remote_eval:
-                    self._notify_feature_update_callbacks(res)
+                    self._notify_feature_update_callbacks(res, api_host, client_key)
                 return res
         return cached
     
@@ -809,55 +893,154 @@ class FeatureRepository(object):
             self.sse_client.disconnect(timeout=timeout)
             self.sse_client = None
     
-    def start_background_refresh(self, api_host: str, client_key: str, decryption_key: str, ttl: int = 600, refresh_interval: int = 300) -> None:
+    def start_background_refresh(self, api_host: str, client_key: str, decryption_key: str, ttl: int = 600, refresh_interval: float = 300) -> None:
         """Start periodic background refresh task"""
+        self._acquire_background_refresh(api_host, client_key, decryption_key, ttl, refresh_interval)
 
+    def _acquire_background_refresh(
+        self,
+        api_host: str,
+        client_key: str,
+        decryption_key: str,
+        ttl: int,
+        refresh_interval: float,
+    ) -> Optional[threading.Event]:
+        """Start the poller for this key, or join the one already running.
+
+        Returns a lease for `_release_background_refresh`, or None when no
+        poller was started because the interval is invalid. The lease is the
+        poller's stop event, so a lease taken on a poller that has since been
+        stopped (and maybe replaced) can't release the replacement."""
         if not client_key:
             raise ValueError("Must specify `client_key` to refresh features")
 
+        # Event.wait() returns immediately on a non-positive delay, so an
+        # unchecked interval of 0 or below is a tight request loop.
+        interval = validate_polling_interval(refresh_interval, "refresh_interval")
+        if interval is None:
+            return None
+
+        poller_key = (api_host, client_key)
+
         with self._refresh_lock:
-            if self._refresh_thread is not None:
-                return  # Already running
-            
-            self._refresh_stop_event.clear()
-            self._refresh_thread = threading.Thread(
+            stop_event = self._refresh_stop_events.get(poller_key)
+            if stop_event is not None:
+                # Already polling for this key: the running poller's interval,
+                # ttl and decryption key stay in effect.
+                running = self._refresh_intervals.get(poller_key)
+                if running is not None and running != interval:
+                    logger.warning(
+                        "Background refresh for %s already runs every %ss; "
+                        "ignoring the requested %ss (the first instance's "
+                        "settings apply to every instance on this key)",
+                        client_key, running, interval,
+                    )
+                self._refresh_owners[poller_key] = self._refresh_owners.get(poller_key, 0) + 1
+                return stop_event
+
+            stop_event = threading.Event()
+            self._refresh_stop_events[poller_key] = stop_event
+            self._refresh_owners[poller_key] = 1
+            self._refresh_intervals[poller_key] = interval
+            thread = threading.Thread(
                 target=self._background_refresh_worker,
-                args=(api_host, client_key, decryption_key, ttl, refresh_interval),
+                args=(api_host, client_key, decryption_key, ttl, interval, stop_event),
                 daemon=True
             )
-            self._refresh_thread.start()
-            logger.debug("Started background refresh task")
+            self._refresh_threads[poller_key] = thread
+            thread.start()
+            logger.debug("Started background refresh task for %s", client_key)
+            return stop_event
+
+    def _release_background_refresh(
+        self, api_host: str, client_key: str, lease: threading.Event
+    ) -> None:
+        """Drop one owner of the poller; stop it when no owners are left."""
+        poller_key = (api_host, client_key)
+        with self._refresh_lock:
+            if self._refresh_stop_events.get(poller_key) is not lease:
+                return  # That poller was already stopped explicitly
+            owners = self._refresh_owners.get(poller_key, 1) - 1
+            if owners > 0:
+                self._refresh_owners[poller_key] = owners
+                return
+            thread = self._pop_poller(poller_key)
+        self._join_poller(poller_key, thread)
+
+    def _pop_poller(self, poller_key: Tuple[str, str]) -> Optional[threading.Thread]:
+        # Caller holds _refresh_lock.
+        self._refresh_owners.pop(poller_key, None)
+        self._refresh_intervals.pop(poller_key, None)
+        event = self._refresh_stop_events.pop(poller_key, None)
+        if event is not None:
+            event.set()
+        return self._refresh_threads.pop(poller_key, None)
+
+    @staticmethod
+    def _join_poller(poller_key: Tuple[str, str], thread: Optional[threading.Thread]) -> None:
+        # Outside the lock, so a stop doesn't block other keys for up to a second.
+        if thread is not None:
+            thread.join(timeout=1.0)  # Wait up to 1 second
+            logger.debug("Stopped background refresh task for %s", poller_key[1])
     
-    def _background_refresh_worker(self, api_host: str, client_key: str, decryption_key: str, ttl: int, refresh_interval: int) -> None:
+    def _background_refresh_worker(
+        self,
+        api_host: str,
+        client_key: str,
+        decryption_key: str,
+        ttl: int,
+        refresh_interval: float,
+        stop_event: threading.Event,
+    ) -> None:
         """Worker method for periodic background refresh"""
-        while not self._refresh_stop_event.is_set():
+        failures = 0
+        while not stop_event.is_set():
             try:
-                # Wait for the refresh interval or stop event
-                if self._refresh_stop_event.wait(refresh_interval):
+                # Wait for the refresh interval or stop event. After a failure
+                # wait out the backoff instead, so an unreachable CDN isn't
+                # hammered at the configured interval indefinitely.
+                delay = refresh_interval if not failures else backoff_delay(refresh_interval, failures)
+                if stop_event.wait(delay):
                     break  # Stop event was set
-                
+
                 logger.debug("Background refresh for Features - started")
                 res = self._fetch_features(api_host, client_key, decryption_key)
                 if res is not None:
+                    failures = 0
                     cache_key = api_host + "::" + client_key
                     self.cache.set(cache_key, res, ttl)
                     logger.debug("Background refresh completed")
-                    # Notify callbacks about fresh features
-                    self._notify_feature_update_callbacks(res)
+                    # Notify this connection's callbacks about fresh features
+                    self._notify_feature_update_callbacks(res, api_host, client_key)
                 else:
-                    logger.warning("Background refresh failed")
+                    # _fetch_features swallows HTTP/parse errors and returns
+                    # None, so this is the ordinary failure path, not just the
+                    # exceptional one below.
+                    failures += 1
+                    logger.warning("Background refresh failed (attempt %d)", failures)
             except Exception as e:
+                failures += 1
                 logger.warning(f"Background refresh error: {e}")
     
-    def stop_background_refresh(self) -> None:
-        """Stop background refresh task"""
-        self._refresh_stop_event.set()
-        
+    def stop_background_refresh(
+        self, api_host: Optional[str] = None, client_key: Optional[str] = None
+    ) -> None:
+        """Stop background refresh, whoever else is using it.
+
+        With no arguments every poller is stopped (the historical behavior).
+        Pass api_host/client_key to stop only that connection's poller, leaving
+        other SDK connections in the same process running. This is a hard stop:
+        `GrowthBook.destroy()` doesn't call it, it releases its share of the
+        poller instead, so other instances on the same key keep refreshing."""
         with self._refresh_lock:
-            if self._refresh_thread is not None:
-                self._refresh_thread.join(timeout=1.0)  # Wait up to 1 second
-                self._refresh_thread = None
-                logger.debug("Stopped background refresh task")
+            if api_host is not None and client_key is not None:
+                keys = [(api_host, client_key)]
+            else:
+                keys = list(self._refresh_threads)
+            stopped = [(key, self._pop_poller(key)) for key in keys]
+
+        for key, thread in stopped:
+            self._join_poller(key, thread)
 
     @staticmethod
     def _get_features_url(api_host: str, client_key: str) -> str:
@@ -1012,6 +1195,8 @@ class GrowthBook(object):
         self._streaming_timeout = streaming_connection_timeout
         self._stale_while_revalidate = stale_while_revalidate
         self._stale_ttl = stale_ttl
+        # This instance's share of the key's background poller, if it holds one.
+        self._refresh_lease: Optional[threading.Event] = None
 
         # Deprecated args
         self._user = user if user is not None else {}
@@ -1071,7 +1256,9 @@ class GrowthBook(object):
         # callback would cross-pollute other GrowthBook instances sharing the
         # singleton FeatureRepository.
         if self._client_key and not self._remoteEval:
-            feature_repo.add_feature_update_callback(self._on_feature_update)
+            feature_repo.add_feature_update_callback(
+                self._on_feature_update, self._api_host, self._client_key
+            )
 
         self._initialize_plugins()
 
@@ -1081,10 +1268,13 @@ class GrowthBook(object):
         elif self._stale_while_revalidate:
             # Start background refresh task for stale-while-revalidate
             self.load_features()  # Initial load
-            feature_repo.start_background_refresh(
-                self._api_host, self._client_key, self._decryption_key,
-                self._cache_ttl, self._stale_ttl
-            )
+            # stale_ttl is the poll interval here; an invalid one is reported
+            # and leaves the poller off rather than spinning on Event.wait(<=0).
+            if validate_polling_interval(self._stale_ttl, "stale_ttl") is not None:
+                self._refresh_lease = feature_repo._acquire_background_refresh(
+                    self._api_host, self._client_key, self._decryption_key,
+                    self._cache_ttl, self._stale_ttl
+                )
         elif self._remoteEval:
             # Initial POST to /api/eval/{client_key} so features are populated
             # before the first eval. Matches the JS SDK init() behavior.
@@ -1360,9 +1550,12 @@ class GrowthBook(object):
             logger.warning(f"Error stopping auto refresh during destroy: {e}")
         
         try:
-            # Stop background refresh operations
-            if self._stale_while_revalidate and self._client_key:
-                feature_repo.stop_background_refresh()
+            # Release this instance's share of the key's poller. It only stops
+            # once no other instance on the same key still uses it, and taking
+            # the lease first makes a second destroy() a no-op.
+            lease, self._refresh_lease = self._refresh_lease, None
+            if lease is not None:
+                feature_repo._release_background_refresh(self._api_host, self._client_key, lease)
         except Exception as e:
             logger.warning(f"Error stopping background refresh during destroy: {e}")
         

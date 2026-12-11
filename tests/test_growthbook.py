@@ -2022,9 +2022,9 @@ def test_stale_while_revalidate_starts_background_task(mocker):
     
     try:
         # Should have started background refresh task
-        assert feature_repo._refresh_thread is not None
-        assert feature_repo._refresh_thread.is_alive()
-        
+        poller = feature_repo._refresh_threads[("https://cdn.growthbook.io", "test-key")]
+        assert poller.is_alive()
+
         # Initial evaluation should work
         assert gb.get_feature_value('test_feature', 'default') == "fresh"
         assert call_count == 1  # Initial load
@@ -2057,7 +2057,7 @@ def test_stale_while_revalidate_disabled_fallback(mocker):
     
     try:
         # Should NOT have started background refresh task
-        assert feature_repo._refresh_thread is None
+        assert feature_repo._refresh_threads == {}
         
         # Initial evaluation
         assert gb.get_feature_value('test_feature', 'default') == "normal"
@@ -2094,20 +2094,415 @@ def test_stale_while_revalidate_cleanup(mocker):
     
     try:
         # Should have started background refresh task
-        assert feature_repo._refresh_thread is not None
-        assert feature_repo._refresh_thread.is_alive()
-        
+        poller_key = ("https://cdn.growthbook.io", "test-key")
+        assert feature_repo._refresh_threads[poller_key].is_alive()
+
         # Destroy should clean up the background task
         gb.destroy()
-        
+
         # Background task should be stopped
-        assert feature_repo._refresh_thread is None or not feature_repo._refresh_thread.is_alive()
-        
+        assert poller_key not in feature_repo._refresh_threads
+
     finally:
         # Ensure cleanup even if test fails
-        if feature_repo._refresh_thread:
-            feature_repo.stop_background_refresh()
+        feature_repo.stop_background_refresh()
         feature_repo.clear_cache()
+
+
+# --- Background refresh pollers ---------------------------------------------
+
+def test_each_client_key_gets_its_own_poller():
+    # A single shared thread meant the second SDK connection in a process got
+    # no refreshes at all: the call returned early because *a* thread was
+    # already running, whatever key it was polling for.
+    try:
+        feature_repo.start_background_refresh("https://cdn.growthbook.io", "key-a", "", 600, 300)
+        feature_repo.start_background_refresh("https://cdn.growthbook.io", "key-b", "", 600, 300)
+
+        threads = feature_repo._refresh_threads
+        assert set(threads) == {
+            ("https://cdn.growthbook.io", "key-a"),
+            ("https://cdn.growthbook.io", "key-b"),
+        }
+        assert threads[("https://cdn.growthbook.io", "key-a")] is not threads[
+            ("https://cdn.growthbook.io", "key-b")
+        ]
+        assert all(t.is_alive() for t in threads.values())
+
+        # Same key twice is still one poller.
+        feature_repo.start_background_refresh("https://cdn.growthbook.io", "key-a", "", 600, 300)
+        assert len(feature_repo._refresh_threads) == 2
+    finally:
+        feature_repo.stop_background_refresh()
+
+
+def test_stopping_one_poller_leaves_the_others_running():
+    try:
+        feature_repo.start_background_refresh("https://cdn.growthbook.io", "key-a", "", 600, 300)
+        feature_repo.start_background_refresh("https://cdn.growthbook.io", "key-b", "", 600, 300)
+
+        feature_repo.stop_background_refresh("https://cdn.growthbook.io", "key-a")
+
+        assert set(feature_repo._refresh_threads) == {("https://cdn.growthbook.io", "key-b")}
+        assert feature_repo._refresh_threads[("https://cdn.growthbook.io", "key-b")].is_alive()
+    finally:
+        feature_repo.stop_background_refresh()
+
+    # No arguments stops everything.
+    assert feature_repo._refresh_threads == {}
+
+
+SWR_HOST = "https://cdn.growthbook.io"
+SWR_PAYLOAD = {"features": {}, "savedGroups": {}}
+
+
+def _swr_instance(client_key="shared-key", **kwargs):
+    return GrowthBook(api_host=SWR_HOST, client_key=client_key, stale_while_revalidate=True, **kwargs)
+
+
+def test_destroying_one_instance_keeps_the_shared_poller_for_the_others(mocker):
+    # One instance per request plus a long-lived one on the same key is the
+    # documented pattern; destroying the short-lived one used to stop the
+    # poller they share.
+    mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    poller_key = (SWR_HOST, "shared-key")
+    try:
+        long_lived = _swr_instance()
+        poller = feature_repo._refresh_threads[poller_key]
+        per_request = _swr_instance()
+
+        per_request.destroy()
+
+        assert feature_repo._refresh_threads.get(poller_key) is poller
+        assert poller.is_alive()
+
+        long_lived.destroy()
+
+        assert poller_key not in feature_repo._refresh_threads
+        assert not poller.is_alive()
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
+def test_destroy_twice_releases_the_poller_only_once(mocker):
+    mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    poller_key = (SWR_HOST, "shared-key")
+    try:
+        a = _swr_instance()
+        b = _swr_instance()
+
+        a.destroy()
+        a.destroy()
+
+        assert feature_repo._refresh_threads[poller_key].is_alive()
+        b.destroy()
+        assert poller_key not in feature_repo._refresh_threads
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
+def test_a_released_lease_cannot_stop_a_replacement_poller(mocker):
+    # After a hard stop a new poller may start on the same key. The instance
+    # that held a share of the old one must not stop the new one on destroy.
+    mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    poller_key = (SWR_HOST, "shared-key")
+    try:
+        old = _swr_instance()
+        feature_repo.stop_background_refresh()
+        new = _swr_instance()
+        replacement = feature_repo._refresh_threads[poller_key]
+
+        old.destroy()
+
+        assert feature_repo._refresh_threads.get(poller_key) is replacement
+        assert replacement.is_alive()
+        new.destroy()
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
+def test_direct_start_keeps_the_poller_past_instance_destroy(mocker):
+    # A caller that started the poller itself owns a share until it calls
+    # stop_background_refresh().
+    mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    poller_key = (SWR_HOST, "shared-key")
+    try:
+        feature_repo.start_background_refresh(SWR_HOST, "shared-key", "", 600, 300)
+        gb = _swr_instance()
+
+        gb.destroy()
+
+        assert feature_repo._refresh_threads[poller_key].is_alive()
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
+@pytest.mark.parametrize("stale_ttl", [-1, 0, 10 ** 9])
+def test_invalid_stale_ttl_does_not_start_a_poller(mocker, caplog, stale_ttl):
+    # stale_ttl is the sync poller's interval. Event.wait() returns at once on
+    # a non-positive delay, so -1 used to be a tight request loop.
+    fetch = mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    try:
+        with caplog.at_level("WARNING", logger="growthbook"):
+            gb = _swr_instance(stale_ttl=stale_ttl)
+        assert feature_repo._refresh_threads == {}
+        assert "stale_ttl" in caplog.text
+        assert fetch.call_count == 1  # the initial load only
+        gb.destroy()
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
+@pytest.mark.parametrize("interval", [-1, 0])
+def test_start_background_refresh_rejects_a_non_positive_interval(mocker, caplog, interval):
+    fetch = mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    try:
+        with caplog.at_level("WARNING", logger="growthbook"):
+            feature_repo.start_background_refresh(SWR_HOST, "shared-key", "", 600, interval)
+        assert feature_repo._refresh_threads == {}
+        assert "refresh_interval" in caplog.text
+        assert fetch.call_count == 0
+    finally:
+        feature_repo.stop_background_refresh()
+
+
+def test_background_refresh_backs_off_after_failures(mocker):
+    # Without backoff an unreachable CDN is retried at the configured interval
+    # forever. Waits are asserted on the stop event, which is what the worker
+    # sleeps on.
+    waits = []
+
+    class RecordingEvent:
+        def is_set(self):
+            return len(waits) >= 4  # stop after four cycles
+
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            return False
+
+    mocker.patch.object(feature_repo, "_fetch_features", return_value=None)
+    feature_repo._background_refresh_worker(
+        "https://cdn.growthbook.io", "k", "", 600, 10, RecordingEvent()
+    )
+
+    # First wait is the plain interval; later ones grow and carry jitter.
+    assert waits[0] == 10
+    assert 10 <= waits[1] <= 20      # base 10, attempt 1 -> 10 * (1..2)
+    assert 20 <= waits[2] <= 40      # attempt 2 -> 20 * (1..2)
+    assert waits[1] < waits[3]
+
+
+def test_backoff_never_waits_less_than_the_interval():
+    # With an interval above the cap, clipping to the cap would retry a failing
+    # CDN more often than a healthy one is polled.
+    from growthbook.growthbook import backoff_delay, MAX_REFRESH_BACKOFF_SECONDS
+
+    for base in (MAX_REFRESH_BACKOFF_SECONDS + 1, 600, 3600):
+        for attempt in range(1, 10):
+            delay = backoff_delay(base, attempt)
+            assert base <= delay <= base * 2, (base, attempt, delay)
+
+
+def test_backoff_does_not_overflow_after_many_failures():
+    # Failures keep counting through a long outage (e.g. a wrong client key
+    # answering 404 forever). base * 2**n used to raise OverflowError once n
+    # reached 1024, which made the sync worker spin and ended async polling.
+    from growthbook.growthbook import backoff_delay, MAX_REFRESH_BACKOFF_SECONDS
+
+    for attempt in (1025, 5000, 10**6):
+        delay = backoff_delay(60.0, attempt)
+        assert MAX_REFRESH_BACKOFF_SECONDS <= delay <= MAX_REFRESH_BACKOFF_SECONDS * 2
+
+
+def test_each_connection_only_receives_its_own_pollers_payload(mocker):
+    # The update callback list is shared by every connection in the process.
+    # Each key's poller used to broadcast to all of them, so two connections
+    # kept overwriting each other's flags with their own values.
+    payloads = {
+        "conn-a": {"features": {"flag": {"defaultValue": "a"}}},
+        "conn-b": {"features": {"flag": {"defaultValue": "b"}}},
+    }
+    mocker.patch.object(
+        feature_repo, "_fetch_features",
+        side_effect=lambda api_host, client_key, decryption_key="": payloads[client_key],
+    )
+
+    class OneCycle:
+        def __init__(self):
+            self.cycles = 0
+
+        def is_set(self):
+            return self.cycles >= 1
+
+        def wait(self, timeout=None):
+            self.cycles += 1
+            return False
+
+    try:
+        # Pollers only run with stale_while_revalidate, which also skips the
+        # per-evaluation cache reload that would mask the cross-talk.
+        gb_a = _swr_instance("conn-a")
+        gb_b = _swr_instance("conn-b")
+        assert gb_a.get_feature_value("flag", None) == "a"
+        assert gb_b.get_feature_value("flag", None) == "b"
+
+        # One poll cycle for each connection, as their pollers would run.
+        payloads["conn-a"] = {"features": {"flag": {"defaultValue": "a2"}}}
+        feature_repo._background_refresh_worker(SWR_HOST, "conn-a", "", 600, 10, OneCycle())
+        feature_repo._background_refresh_worker(SWR_HOST, "conn-b", "", 600, 10, OneCycle())
+
+        assert gb_a.get_feature_value("flag", None) == "a2"
+        assert gb_b.get_feature_value("flag", None) == "b"
+        gb_a.destroy()
+        gb_b.destroy()
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
+def test_unkeyed_feature_update_callback_still_hears_every_connection():
+    repo = FeatureRepository()
+    heard = []
+    repo.add_feature_update_callback(heard.append)
+    repo._notify_feature_update_callbacks({"features": {}}, SWR_HOST, "any-key")
+    repo._notify_feature_update_callbacks({"features": {"x": {}}})
+    assert len(heard) == 2
+
+
+def test_unhashable_feature_update_callback_still_works():
+    # A non-frozen dataclass with __call__ is unhashable. Routing callbacks
+    # through a dict made it raise and stopped every later callback too.
+    from dataclasses import dataclass
+
+    @dataclass
+    class Sink:
+        # Distinct names: dataclass equality compares fields, and equal
+        # callbacks count as the same one, as with the original `in` check.
+        name: str
+        seen: list
+
+        def __call__(self, data):
+            self.seen.append(data)
+
+    repo = FeatureRepository()
+    unkeyed, keyed, after = Sink("unkeyed", []), Sink("keyed", []), []
+    repo.add_feature_update_callback(unkeyed)
+    repo.add_feature_update_callback(keyed, SWR_HOST, "key-a")
+    repo.add_feature_update_callback(after.append)
+    repo.add_feature_update_callback(unkeyed)  # re-adding doesn't duplicate
+
+    repo._notify_feature_update_callbacks({"features": {}}, SWR_HOST, "key-b")
+    assert len(unkeyed.seen) == 1 and keyed.seen == [] and len(after) == 1
+
+    repo._notify_feature_update_callbacks({"features": {}}, SWR_HOST, "key-a")
+    assert len(keyed.seen) == 1
+
+    repo.remove_feature_update_callback(keyed)
+    repo._notify_feature_update_callbacks({"features": {}}, SWR_HOST, "key-a")
+    assert len(keyed.seen) == 1 and len(unkeyed.seen) == 3
+
+
+def test_concurrent_callback_removals_keep_live_callbacks():
+    # remove finds an index and then deletes it. Two instances destroyed from
+    # different threads used to shift the list in between, so the wrong entry
+    # (a live client's callback) was deleted or the delete hit IndexError.
+    import threading
+    import time as time_module
+
+    class Cb:
+        def __init__(self, name, slow=False):
+            self.name, self.slow = name, slow
+
+        def __eq__(self, other):
+            match = isinstance(other, Cb) and other.name == self.name
+            if match and self.slow:
+                time_module.sleep(0.1)  # gap between finding and deleting
+            return match
+
+        __hash__ = None
+
+        def __call__(self, data):
+            pass
+
+    repo = FeatureRepository()
+    first, live, target = Cb("first"), Cb("live"), Cb("target", slow=True)
+    for cb in (first, live, target):
+        repo.add_feature_update_callback(cb, SWR_HOST, cb.name)
+
+    # An equal but distinct object, like a fresh bound method on destroy().
+    remover = threading.Thread(target=repo.remove_feature_update_callback, args=(Cb("target"),))
+    remover.start()
+    time_module.sleep(0.03)
+    repo.remove_feature_update_callback(first)
+    remover.join()
+
+    assert [cb.name for cb, _ in repo._feature_update_callbacks] == ["live"]
+
+
+def test_joining_a_poller_with_another_interval_warns(mocker, caplog):
+    mocker.patch.object(feature_repo, "_fetch_features", return_value=SWR_PAYLOAD)
+    poller_key = (SWR_HOST, "mixed-key")
+    try:
+        a = _swr_instance("mixed-key", stale_ttl=3600)
+        with caplog.at_level("WARNING", logger="growthbook"):
+            b = _swr_instance("mixed-key", stale_ttl=30)
+        assert any("already runs every 3600.0s" in r.getMessage() for r in caplog.records)
+        # The running poller keeps the first instance's interval.
+        assert feature_repo._refresh_intervals[poller_key] == 3600.0
+
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="growthbook"):
+            c = _swr_instance("mixed-key", stale_ttl=3600)
+        assert not [r for r in caplog.records if "already runs" in r.getMessage()]
+        for gb in (a, b, c):
+            gb.destroy()
+        assert poller_key not in feature_repo._refresh_intervals
+    finally:
+        feature_repo.stop_background_refresh()
+        feature_repo.clear_cache()
+
+
+def test_background_refresh_backoff_is_capped_and_resets():
+    from growthbook.growthbook import backoff_delay, MAX_REFRESH_BACKOFF_SECONDS
+
+    # Proportional jitter keeps the delay within [cap, 2*cap] at the ceiling.
+    for attempt in range(1, 40):
+        assert backoff_delay(60, attempt) <= MAX_REFRESH_BACKOFF_SECONDS * 2
+    assert backoff_delay(60, 30) >= MAX_REFRESH_BACKOFF_SECONDS
+
+    # A successful refresh clears the failure count, so the next wait is the
+    # plain interval again.
+    waits = []
+
+    class Event:
+        def __init__(self):
+            self.results = iter([False, False, False, True])
+
+        def is_set(self):
+            return False
+
+        def wait(self, timeout=None):
+            waits.append(timeout)
+            return next(self.results)
+
+    responses = iter([None, {"features": {}}, None])
+    feature_repo._fetch_features = lambda *a, **k: next(responses)  # type: ignore[assignment]
+    try:
+        feature_repo._background_refresh_worker(
+            "https://cdn.growthbook.io", "k", "", 600, 10, Event()
+        )
+    finally:
+        del feature_repo._fetch_features
+
+    assert waits[0] == 10          # first cycle: plain interval
+    assert waits[1] > 10           # after the failure: backed off
+    assert waits[2] == 10          # after the success: reset
+
 
 def make_repo() -> FeatureRepository:
     repo=FeatureRepository()
