@@ -2,6 +2,7 @@
 
 import json
 import logging
+import math
 import threading
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
@@ -36,6 +37,20 @@ from typing_extensions import Required
 from .plugins.base import PluginLike
 
 logger = logging.getLogger("growthbook")
+
+# Seconds. Finite so a hung endpoint can't block startup forever; generous
+# enough to survive a cold TLS handshake on a slow link. Stricter by design
+# than SDKs that leave requests unbounded unless the caller sets a timeout.
+DEFAULT_REQUEST_TIMEOUT = 2.0
+
+
+class _Unset(Enum):
+    """Sentinel type for "argument not passed", where None is itself a
+    meaningful value (e.g. request_timeout=None waits indefinitely)."""
+    TOKEN = 0
+
+
+UNSET = _Unset.TOKEN
 
 # Generic feature/experiment value type. Deliberately unbounded: a JSONValue
 # bound would reject TypedDict/dataclass-shaped fallbacks (see JS SDK issue #1729,
@@ -785,8 +800,10 @@ class Options:
     on_experiment_viewed: Optional[AsyncTrackingCallback] = None
     on_feature_usage: Optional[AsyncFeatureUsageCallback] = None
     tracking_plugins: Optional[List["PluginLike"]] = None
-    http_connect_timeout: Optional[int] = None
-    http_read_timeout: Optional[int] = None
+    # Per-phase overrides of request_timeout (declared last, below). Either
+    # may be set on its own; whichever is None falls back to request_timeout.
+    http_connect_timeout: Optional[float] = None
+    http_read_timeout: Optional[float] = None
     event_logger: Optional[AsyncEventLogger] = None
     remote_eval: bool = False
     cache_key_attributes: Optional[List[str]] = None
@@ -799,6 +816,15 @@ class Options:
     # sticky_bucket_cache_size. Non-positive values disable caching.
     sticky_bucket_cache_ttl: float = 0
     sticky_bucket_cache_size: int = 1000
+    # Appended last so every existing positional argument keeps its meaning
+    # (Options is a plain positional dataclass).
+    # Seconds allowed for a feature fetch or remote-eval call — connect and
+    # read alike. Finite by default so a slow or black-hole endpoint bounds
+    # startup instead of blocking it: on timeout the SDK falls back to cache or
+    # an inline payload. Pass None to opt out (the async client then keeps
+    # aiohttp's own limit); 0, a negative or a non-finite value is rejected at
+    # construction rather than silently meaning "no timeout".
+    request_timeout: Optional[float] = DEFAULT_REQUEST_TIMEOUT
 
 
 @dataclass
@@ -912,6 +938,48 @@ def is_cloud_host(api_host: Optional[str]) -> bool:
     parsed = _urlparse(raw if "://" in raw else "https://" + raw)
     host = parsed.hostname or ""
     return host == "growthbook.io" or host.endswith(".growthbook.io")
+
+
+def resolve_request_timeouts(
+    request_timeout: Optional[float],
+    connect_timeout: Optional[float] = None,
+    read_timeout: Optional[float] = None,
+) -> Tuple[Optional[float], Optional[float]]:
+    """Return the (connect, read) seconds to apply, validating as it goes.
+
+    Each specific override stands on its own; whichever is None inherits
+    request_timeout. `None` throughout means "wait forever" — an explicit
+    opt-out, never the result of a falsy 0.
+
+    Raises ValueError on a non-positive, non-finite or non-numeric value. Rejecting rather
+    than clamping is deliberate: `timeout=0` reads as "no timeout" in several
+    HTTP stacks, so silently accepting it would turn a typo into the unbounded
+    wait this default exists to prevent."""
+    for name, value in (
+        ("request_timeout", request_timeout),
+        ("http_connect_timeout", connect_timeout),
+        ("http_read_timeout", read_timeout),
+    ):
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{name} must be a number of seconds, got {value!r}")
+        if value <= 0:
+            raise ValueError(
+                f"{name} must be greater than 0, got {value!r}; "
+                "pass None to wait indefinitely"
+            )
+        if not math.isfinite(value):
+            # NaN slips past `<= 0` (every comparison is False) and infinity
+            # is not a usable socket timeout; None is the way to opt out.
+            raise ValueError(
+                f"{name} must be a finite number of seconds, got {value!r}; "
+                "pass None to wait indefinitely"
+            )
+
+    connect = connect_timeout if connect_timeout is not None else request_timeout
+    read = read_timeout if read_timeout is not None else request_timeout
+    return connect, read
 
 
 def validate_remote_eval_options(
