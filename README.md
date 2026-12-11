@@ -528,6 +528,52 @@ gb = GrowthBook(
 )
 ```
 
+#### Setting Callbacks at Runtime
+
+When the sink isn't known at construction time — a framework decides it later,
+or a plugin installs it — both callbacks can be set after the fact. They take
+effect on the next evaluation; no re-initialization is needed.
+
+```python
+gb.set_tracking_callback(on_experiment_viewed)
+gb.set_feature_usage_callback(on_feature_usage)
+```
+
+`get_tracking_callback()` and `get_feature_usage_callback()` return the current
+sink, so a consumer can wrap rather than replace it:
+
+```python
+original = gb.get_tracking_callback()
+
+def wrapper(experiment, result, user_context):
+    my_own_sink(experiment, result)
+    if original:
+        original(experiment=experiment, result=result, user_context=user_context)
+
+gb.set_tracking_callback(wrapper)
+```
+
+Pass `None` to detach. A callback that raises is caught and logged, so it can't
+break evaluation.
+
+These setters own only your callback. The built-in tracking plugin registers
+its own listener, so replacing or detaching your callback doesn't stop
+exposures from reaching GrowthBook, and `get_tracking_callback()` never returns
+the plugin's wrapper.
+
+Exposure dedupe is per instance, not per callback: an exposure this instance
+has already delivered is not re-sent to a newly installed callback. Later
+exposures reach it normally. An exposure counts as delivered only when your
+callback returns: one that raises is retried on the next evaluation, whether
+or not the tracking plugin is installed. The plugin still gets it once.
+
+Setting a tracking callback does **not** replay the deferred tracking buffer.
+With `defer_tracking=True` the buffer records exposures independently of the
+callback, for hand-off to a client SDK via `get_deferred_tracking_calls()`;
+replaying it into a newly installed sink would report the same exposures twice.
+Buffered calls stay retrievable through the getter, and evaluations after the
+call reach the new callback normally.
+
 #### Built-in Tracking Plugin
 
 For easier setup, you can use the built-in tracking plugin that automatically sends experiment and feature events to GrowthBook's data warehouse:
@@ -554,6 +600,10 @@ is_enabled = gb.is_on("my-feature")  # -> Tracked automatically
 ```
 
 The tracking plugin provides batching, error handling, and works alongside your existing tracking callbacks. See the [plugin documentation](https://docs.growthbook.io/lib/python#tracking-plugins) for more details.
+
+One plugin object can be shared by several instances on the same client key,
+e.g. per-request instances sharing one batch. Each instance's `destroy()` drops
+only its own hook into the plugin, so the others keep reporting.
 
 #### Deferred Tracking
 

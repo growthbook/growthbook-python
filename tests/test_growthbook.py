@@ -2109,6 +2109,314 @@ def test_stale_while_revalidate_cleanup(mocker):
             feature_repo.stop_background_refresh()
         feature_repo.clear_cache()
 
+
+# --- Runtime callback setters ------------------------------------------------
+
+def test_tracking_callback_can_be_set_after_construction():
+    # The evaluation context is rebuilt per call, so a callback installed later
+    # is picked up without re-initializing the instance.
+    calls = []
+    gb = GrowthBook(attributes={"id": "1"})
+    exp = Experiment(key="late-sink", variations=[0, 1])
+
+    gb.run(exp)
+    assert calls == []  # no sink yet
+
+    gb.set_tracking_callback(
+        lambda experiment, result, user_context: calls.append(experiment.key)
+    )
+    gb.run(Experiment(key="late-sink-2", variations=[0, 1]))
+    assert calls == ["late-sink-2"]
+
+    # Detaching stops delivery again.
+    gb.set_tracking_callback(None)
+    assert gb.get_tracking_callback() is None
+    gb.run(Experiment(key="late-sink-3", variations=[0, 1]))
+    assert calls == ["late-sink-2"]
+
+    gb.destroy()
+
+
+def test_tracking_callback_getter_supports_wrapping():
+    # Reading the existing sink and chaining to it is what the tracking plugin
+    # does; without a getter it would have to reach into private state.
+    order = []
+    gb = GrowthBook(
+        attributes={"id": "1"},
+        on_experiment_viewed=lambda experiment, result, user_context: order.append("user"),
+    )
+
+    original = gb.get_tracking_callback()
+    assert original is not None
+
+    def wrapper(experiment, result, user_context):
+        order.append("plugin")
+        original(experiment=experiment, result=result, user_context=user_context)
+
+    gb.set_tracking_callback(wrapper)
+    gb.run(Experiment(key="wrapped", variations=[0, 1]))
+
+    assert order == ["plugin", "user"]
+    gb.destroy()
+
+
+def test_feature_usage_callback_can_be_set_after_construction():
+    seen = []
+    gb = GrowthBook(attributes={"id": "1"}, features={"flag": {"defaultValue": 7}})
+
+    gb.get_feature_value("flag", 0)
+    assert seen == []
+
+    gb.set_feature_usage_callback(lambda key, result, user_context: seen.append(key))
+    gb.get_feature_value("flag", 0)
+    assert seen == ["flag"]
+
+    assert gb.get_feature_usage_callback() is not None
+    gb.set_feature_usage_callback(None)
+    gb.get_feature_value("flag", 0)
+    assert seen == ["flag"]
+
+    gb.destroy()
+
+
+def test_setting_tracking_callback_does_not_flush_deferred_buffer():
+    # The deferred buffer feeds get_deferred_tracking_calls() for hand-off to a
+    # client SDK. Draining it into a newly set callback would double-report,
+    # since the buffer records independently of the callback.
+    gb = GrowthBook(attributes={"id": "1"}, defer_tracking=True)
+    gb.run(Experiment(key="buffered", variations=[0, 1]))
+
+    buffered_before = gb.get_deferred_tracking_calls()
+    assert len(buffered_before) == 1
+
+    calls = []
+    gb.set_tracking_callback(
+        lambda experiment, result, user_context: calls.append(experiment.key)
+    )
+
+    assert calls == []  # nothing replayed
+    assert len(gb.get_deferred_tracking_calls()) == 1  # still retrievable
+
+    gb.destroy()
+
+
+def test_throwing_runtime_callback_cannot_break_evaluation(caplog):
+    gb = GrowthBook(attributes={"id": "1"}, features={"flag": {"defaultValue": 7}})
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("sink exploded")
+
+    gb.set_tracking_callback(boom)
+    gb.set_feature_usage_callback(boom)
+
+    with caplog.at_level("ERROR", logger="growthbook"):
+        assert gb.run(Experiment(key="safe", variations=[0, 1])).value in (0, 1)
+        assert gb.get_feature_value("flag", 0) == 7
+
+    # Both failures are logged, as the README promises.
+    failures = [r for r in caplog.records if r.exc_info and "sink exploded" in str(r.exc_info[1])]
+    assert len(failures) == 2
+    assert any(r.getMessage() == "Error in feature usage callback" for r in failures)
+
+    gb.destroy()
+
+
+def _plugin_capturing_exposures(received):
+    from unittest.mock import patch
+    from growthbook.plugins.growthbook_tracking import GrowthBookTrackingPlugin
+
+    plugin = GrowthBookTrackingPlugin(
+        ingestor_host="https://ingest.invalid", track_feature_evaluated=False
+    )
+    patcher = patch.object(
+        plugin, "_track_experiment_viewed",
+        lambda experiment, result, user_context=None: received.append(experiment.key),
+    )
+    patcher.start()
+    return plugin, patcher
+
+
+def test_set_tracking_callback_does_not_disable_tracking_plugin():
+    # The plugin has its own listener slot, so replacing the user's sink keeps
+    # exposures flowing to the ingestor.
+    plugin_got, user_got = [], []
+    plugin, patcher = _plugin_capturing_exposures(plugin_got)
+    try:
+        gb = GrowthBook(attributes={"id": "1"}, plugins=[plugin])
+        gb.run(Experiment(key="before-set", variations=[0, 1]))
+        gb.set_tracking_callback(
+            lambda experiment, result, user_context: user_got.append(experiment.key)
+        )
+        gb.run(Experiment(key="after-set", variations=[0, 1]))
+        gb.set_tracking_callback(None)
+        gb.run(Experiment(key="after-detach", variations=[0, 1]))
+
+        assert plugin_got == ["before-set", "after-set", "after-detach"]
+        assert user_got == ["after-set"]
+        # The getter returns the user's sink only, not a plugin wrapper.
+        assert gb.get_tracking_callback() is None
+        gb.destroy()
+    finally:
+        patcher.stop()
+
+
+def test_tracking_plugin_and_constructor_callback_both_receive_once():
+    plugin_got, user_got = [], []
+    plugin, patcher = _plugin_capturing_exposures(plugin_got)
+    try:
+        gb = GrowthBook(
+            attributes={"id": "1"},
+            plugins=[plugin],
+            on_experiment_viewed=lambda experiment, result, user_context: user_got.append(experiment.key),
+        )
+        exp = Experiment(key="exp", variations=[0, 1])
+        gb.run(exp)
+        gb.run(exp)
+
+        assert plugin_got == ["exp"]
+        assert user_got == ["exp"]
+        gb.destroy()
+    finally:
+        patcher.stop()
+
+
+def test_destroying_one_instance_keeps_a_shared_tracking_plugin_reporting():
+    # Per-request instances may share one batching plugin. cleanup() can't tell
+    # which instance is being destroyed, so it used to unhook the plugin from
+    # whichever instance was initialized last.
+    plugin_got = []
+    plugin, patcher = _plugin_capturing_exposures(plugin_got)
+    try:
+        gb_a = GrowthBook(attributes={"id": "1"}, plugins=[plugin])
+        gb_b = GrowthBook(attributes={"id": "1"}, plugins=[plugin])
+        gb_b.run(Experiment(key="b-before", variations=[0, 1]))
+
+        gb_a.destroy()
+        gb_b.run(Experiment(key="b-after", variations=[0, 1]))
+
+        assert plugin_got == ["b-before", "b-after"]
+        gb_b.destroy()
+    finally:
+        patcher.stop()
+
+
+def test_destroy_drops_only_that_instances_plugin_listener():
+    plugin_got = []
+    plugin, patcher = _plugin_capturing_exposures(plugin_got)
+    try:
+        gb_a = GrowthBook(attributes={"id": "1"}, plugins=[plugin])
+        gb_b = GrowthBook(attributes={"id": "1"}, plugins=[plugin])
+
+        # gb_a isn't the instance the plugin was initialized with last, which
+        # is the one cleanup() used to unhook.
+        gb_a.destroy()
+
+        assert gb_a._tracking_listeners == []
+        assert len(gb_b._tracking_listeners) == 1
+        gb_b.run(Experiment(key="b-after", variations=[0, 1]))
+        assert plugin_got == ["b-after"]
+        gb_b.destroy()
+    finally:
+        patcher.stop()
+
+
+def test_exposure_dedupe_is_per_instance_not_per_callback():
+    # An exposure already delivered by this instance is not re-sent to a newly
+    # installed callback; new exposures are.
+    sink_a, sink_b = [], []
+    gb = GrowthBook(
+        attributes={"id": "1"},
+        on_experiment_viewed=lambda experiment, result, user_context: sink_a.append(experiment.key),
+    )
+    gb.run(Experiment(key="seen", variations=[0, 1]))
+    gb.set_tracking_callback(
+        lambda experiment, result, user_context: sink_b.append(experiment.key)
+    )
+    gb.run(Experiment(key="seen", variations=[0, 1]))
+    gb.run(Experiment(key="new", variations=[0, 1]))
+
+    assert sink_a == ["seen"]
+    assert sink_b == ["new"]
+    gb.destroy()
+
+
+def test_raising_user_callback_is_retried_with_or_without_plugin():
+    # An exposure counts as delivered only when the user callback returns, the
+    # same with the plugin installed as without it. The plugin gets it once.
+    for with_plugin in (False, True):
+        plugin_got, user_calls = [], []
+        plugin, patcher = _plugin_capturing_exposures(plugin_got)
+
+        def failing(experiment, result, user_context):
+            user_calls.append(experiment.key)
+            raise RuntimeError("sink down")
+
+        try:
+            gb = GrowthBook(
+                attributes={"id": "1"},
+                plugins=[plugin] if with_plugin else [],
+                on_experiment_viewed=failing,
+            )
+            exp = Experiment(key="exp", variations=[0, 1])
+            gb.run(exp)
+            gb.run(exp)
+
+            assert user_calls == ["exp", "exp"], with_plugin
+            assert plugin_got == (["exp"] if with_plugin else [])
+            gb.destroy()
+        finally:
+            patcher.stop()
+
+
+def test_plugin_registered_twice_tracks_once():
+    plugin_got = []
+    plugin, patcher = _plugin_capturing_exposures(plugin_got)
+    try:
+        gb = GrowthBook(attributes={"id": "1"}, plugins=[plugin, plugin])
+        gb.run(Experiment(key="exp", variations=[0, 1]))
+
+        assert len(gb._tracking_listeners) == 1
+        assert plugin_got == ["exp"]
+        gb.destroy()
+    finally:
+        patcher.stop()
+
+
+def test_concurrent_evaluations_deliver_an_exposure_to_plugins_once():
+    import threading
+    import time as time_module
+
+    class SlowSet(set):
+        # Widens the window between the dedupe check and the mark.
+        def __contains__(self, item):
+            found = super().__contains__(item)
+            time_module.sleep(0.05)
+            return found
+
+    plugin_got = []
+    plugin, patcher = _plugin_capturing_exposures(plugin_got)
+    try:
+        gb = GrowthBook(attributes={"id": "1"}, plugins=[plugin])
+        gb._tracked_for_listeners = SlowSet()
+        exp = Experiment(key="exp", variations=[0, 1])
+        barrier = threading.Barrier(4)
+
+        def worker():
+            barrier.wait()
+            gb.run(exp)
+
+        threads = [threading.Thread(target=worker) for _ in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+
+        assert plugin_got == ["exp"]
+        gb.destroy()
+    finally:
+        patcher.stop()
+
+
 def make_repo() -> FeatureRepository:
     repo=FeatureRepository()
     repo.cache.clear()
