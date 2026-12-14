@@ -5,6 +5,7 @@ feature flagging and A/B testing platform.
 More info at https://www.growthbook.io
 """
 import atexit
+import functools
 import json
 import threading
 import logging
@@ -377,6 +378,22 @@ from collections import OrderedDict
 
 # ... (imports)
 
+FeatureUpdateCallback = Callable[[Dict[str, Any]], None]
+StreamEventHandler = Callable[[Dict[str, Any]], None]
+
+
+class _SharedStream:
+    """One SSE connection for an (api_host, client_key), shared by every
+    GrowthBook instance streaming that key."""
+
+    def __init__(self) -> None:
+        self.client: Optional[SSEClient] = None
+        # (handler, per_instance). Per-instance handlers (remote eval) each get
+        # every event; of the rest, only the first does, and the payload it
+        # loads reaches the others through the keyed feature-update callbacks.
+        self.handlers: List[Tuple[StreamEventHandler, bool]] = []
+
+
 class FeatureRepository(object):
     def __init__(self) -> None:
         self.cache: AbstractFeatureCache = InMemoryFeatureCache()
@@ -384,7 +401,13 @@ class FeatureRepository(object):
         self.http_connect_timeout: Optional[int] = None
         self.http_read_timeout: Optional[int] = None
         self.sse_client: Optional[SSEClient] = None
-        self._feature_update_callbacks: List[Callable[[Dict[str, Any]], None]] = []
+        # Unkeyed callbacks get every update; keyed ones only their key's.
+        self._feature_update_callbacks: List[FeatureUpdateCallback] = []
+        self._keyed_feature_update_callbacks: Dict[str, List[FeatureUpdateCallback]] = {}
+        self._callbacks_lock = threading.Lock()
+        # One SSE stream per (api_host, client_key), see subscribe_streaming()
+        self._streams: Dict[str, _SharedStream] = {}
+        self._streams_lock = threading.Lock()
         
         # Background refresh support
         self._refresh_thread: Optional[threading.Thread] = None
@@ -406,19 +429,63 @@ class FeatureRepository(object):
     def save_in_cache(self, key: str, res: Dict[str, Any], ttl: int = 600) -> None:
         self.cache.set(key, res, ttl)
 
-    def add_feature_update_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
-        """Add a callback to be notified when features are updated due to cache expiry"""
-        if callback not in self._feature_update_callbacks:
-            self._feature_update_callbacks.append(callback)
+    @staticmethod
+    def _feature_key(api_host: Optional[str], client_key: Optional[str]) -> str:
+        return (api_host or "") + "::" + (client_key or "")
 
-    def remove_feature_update_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
-        """Remove a feature update callback"""
-        if callback in self._feature_update_callbacks:
-            self._feature_update_callbacks.remove(callback)
+    def add_feature_update_callback(
+        self,
+        callback: FeatureUpdateCallback,
+        api_host: Optional[str] = None,
+        client_key: Optional[str] = None,
+    ) -> None:
+        """Add a callback to be notified when features are fetched or streamed.
 
-    def _notify_feature_update_callbacks(self, features_data: Dict[str, Any]) -> None:
-        """Notify all registered callbacks about feature updates"""
-        for callback in self._feature_update_callbacks:
+        With `client_key`, the callback only receives payloads for that
+        (api_host, client_key); without it, it receives every payload."""
+        with self._callbacks_lock:
+            if client_key:
+                callbacks = self._keyed_feature_update_callbacks.setdefault(
+                    self._feature_key(api_host, client_key), []
+                )
+            else:
+                callbacks = self._feature_update_callbacks
+            if callback not in callbacks:
+                callbacks.append(callback)
+
+    def remove_feature_update_callback(self, callback: FeatureUpdateCallback) -> None:
+        """Remove a feature update callback, keyed or not"""
+        with self._callbacks_lock:
+            if callback in self._feature_update_callbacks:
+                self._feature_update_callbacks.remove(callback)
+            for key, callbacks in list(self._keyed_feature_update_callbacks.items()):
+                if callback in callbacks:
+                    callbacks.remove(callback)
+                if not callbacks:
+                    del self._keyed_feature_update_callbacks[key]
+
+    def _notify_feature_update_callbacks(
+        self,
+        features_data: Dict[str, Any],
+        api_host: Optional[str] = None,
+        client_key: Optional[str] = None,
+        skip: Optional[FeatureUpdateCallback] = None,
+    ) -> None:
+        """Notify callbacks about a payload for (api_host, client_key).
+
+        Without `client_key` the payload goes to every callback."""
+        with self._callbacks_lock:
+            callbacks = list(self._feature_update_callbacks)
+            if client_key:
+                callbacks += self._keyed_feature_update_callbacks.get(
+                    self._feature_key(api_host, client_key), []
+                )
+            else:
+                for keyed in self._keyed_feature_update_callbacks.values():
+                    callbacks += keyed
+        for callback in callbacks:
+            if skip is not None and callback == skip:
+                continue
             try:
                 callback(features_data)
             except Exception as e:
@@ -461,7 +528,7 @@ class FeatureRepository(object):
                 # per-instance/per-user, so broadcasting would cross-pollute
                 # other GrowthBook instances sharing this singleton repo.
                 if not remote_eval:
-                    self._notify_feature_update_callbacks(res)
+                    self._notify_feature_update_callbacks(res, api_host, client_key)
                 return res
         return cached
 
@@ -492,7 +559,7 @@ class FeatureRepository(object):
                 self.cache.set(key, res, ttl)
                 logger.debug("Fetched features from API, stored in cache")
                 if not remote_eval:
-                    self._notify_feature_update_callbacks(res)
+                    self._notify_feature_update_callbacks(res, api_host, client_key)
                 return res
         return cached
     
@@ -804,10 +871,78 @@ class FeatureRepository(object):
         self.sse_client.connect()
 
     def stopAutoRefresh(self, timeout: float = 10) -> None:
-        """Stop auto refresh with timeout"""
+        """Stop auto refresh with timeout, including every keyed stream"""
         if self.sse_client:
             self.sse_client.disconnect(timeout=timeout)
             self.sse_client = None
+        with self._streams_lock:
+            streams = list(self._streams.values())
+            self._streams.clear()
+        for stream in streams:
+            if stream.client:
+                stream.client.disconnect(timeout=timeout)
+
+    def subscribe_streaming(
+        self,
+        api_host: str,
+        client_key: str,
+        handler: StreamEventHandler,
+        per_instance: bool = False,
+        streaming_timeout: int = 30,
+    ) -> None:
+        """Deliver SSE events for (api_host, client_key) to `handler`.
+
+        Opens the key's stream on first use. `per_instance` handlers (remote
+        eval, where each instance fetches its own payload) get every event;
+        among the others only the first is called, since the payload it loads
+        reaches the rest through the keyed feature-update callbacks."""
+        if not client_key:
+            raise ValueError("Must specify `client_key` to start features streaming")
+        key = self._feature_key(api_host, client_key)
+        with self._streams_lock:
+            stream = self._streams.get(key)
+            if stream is None:
+                stream = _SharedStream()
+                stream.client = SSEClient(
+                    api_host=api_host,
+                    client_key=client_key,
+                    on_event=functools.partial(self._dispatch_stream_event, stream),
+                    timeout=streaming_timeout,
+                )
+                self._streams[key] = stream
+            if all(h != handler for h, _ in stream.handlers):
+                stream.handlers.append((handler, per_instance))
+            client = stream.client
+        # Idempotent while running; restarts a stream that stopped on its own
+        if client is not None:
+            client.connect()
+
+    def unsubscribe_streaming(
+        self, api_host: str, client_key: str, handler: StreamEventHandler, timeout: float = 10
+    ) -> None:
+        """Stop delivering events to `handler`; closes the stream once no
+        handler is left for its key."""
+        key = self._feature_key(api_host, client_key)
+        with self._streams_lock:
+            stream = self._streams.get(key)
+            if stream is None:
+                return
+            stream.handlers = [(h, p) for h, p in stream.handlers if h != handler]
+            if stream.handlers:
+                return
+            del self._streams[key]
+        if stream.client:
+            stream.client.disconnect(timeout=timeout)
+
+    def _dispatch_stream_event(self, stream: _SharedStream, event: Dict[str, Any]) -> None:
+        with self._streams_lock:
+            handlers = list(stream.handlers)
+        shared = [h for h, per_instance in handlers if not per_instance][:1]
+        for handler in shared + [h for h, per_instance in handlers if per_instance]:
+            try:
+                handler(event)
+            except Exception as e:
+                logger.warning(f"Error in streaming event handler: {e}")
     
     def start_background_refresh(self, api_host: str, client_key: str, decryption_key: str, ttl: int = 600, refresh_interval: int = 300) -> None:
         """Start periodic background refresh task"""
@@ -843,7 +978,7 @@ class FeatureRepository(object):
                     self.cache.set(cache_key, res, ttl)
                     logger.debug("Background refresh completed")
                     # Notify callbacks about fresh features
-                    self._notify_feature_update_callbacks(res)
+                    self._notify_feature_update_callbacks(res, api_host, client_key)
                 else:
                     logger.warning("Background refresh failed")
             except Exception as e:
@@ -877,7 +1012,7 @@ class FeatureRepository(object):
         payload: Optional[Dict[str, Any]] = None,
         cache_key_attributes: Optional[List[str]] = None,
     ) -> str:
-        base = (api_host or "") + "::" + (client_key or "")
+        base = FeatureRepository._feature_key(api_host, client_key)
         if not remote_eval or not payload:
             return base
         attrs = payload.get("attributes") or {}
@@ -1071,7 +1206,9 @@ class GrowthBook(object):
         # callback would cross-pollute other GrowthBook instances sharing the
         # singleton FeatureRepository.
         if self._client_key and not self._remoteEval:
-            feature_repo.add_feature_update_callback(self._on_feature_update)
+            feature_repo.add_feature_update_callback(
+                self._on_feature_update, api_host=self._api_host, client_key=self._client_key
+            )
 
         self._initialize_plugins()
 
@@ -1201,6 +1338,11 @@ class GrowthBook(object):
         if data is not None:
             self._ingest_payload(data)
             feature_repo.save_in_cache(key, data, self._cache_ttl)
+            # Only one instance per key handles a streamed payload; hand it to
+            # the other instances on the same key.
+            feature_repo._notify_feature_update_callbacks(
+                data, self._api_host, self._client_key, skip=self._on_feature_update
+            )
 
     def _dispatch_sse_event(self, event_data: Dict[str, Any]) -> None:
         event_type = event_data.get('type')
@@ -1226,11 +1368,12 @@ class GrowthBook(object):
         if not self._client_key:
             raise ValueError("Must specify `client_key` to start features streaming")
 
-        feature_repo.startAutoRefresh(
+        feature_repo.subscribe_streaming(
             api_host=self._api_host,
             client_key=self._client_key,
-            cb=self._dispatch_sse_event,
-            streaming_timeout=self._streaming_timeout
+            handler=self._dispatch_sse_event,
+            per_instance=self._remoteEval,
+            streaming_timeout=self._streaming_timeout,
         )
 
     @deprecated("startAutoRefresh is deprecated, use start_auto_refresh instead")
@@ -1238,12 +1381,14 @@ class GrowthBook(object):
         return self.start_auto_refresh()
 
     def stop_auto_refresh(self, timeout: float = 10) -> None:
-        """Stop auto refresh with timeout"""
+        """Stop streaming for this instance. The key's SSE connection stays
+        open while other instances still stream it."""
+        if not self._client_key:
+            return
         try:
-            if hasattr(feature_repo, 'sse_client') and feature_repo.sse_client:
-                feature_repo.sse_client.disconnect(timeout=timeout)
-            else:
-                feature_repo.stopAutoRefresh()
+            feature_repo.unsubscribe_streaming(
+                self._api_host, self._client_key, self._dispatch_sse_event, timeout=timeout
+            )
         except Exception as e:
             logger.warning(f"Error stopping auto refresh: {e}")
 

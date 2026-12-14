@@ -176,6 +176,8 @@ def index(request):
     # ...
 ```
 
+Instances in one process share fetched payloads per `api_host` and `client_key`: a payload loaded for one client key only updates instances on that key. With `streaming=True`, every instance on a key shares one SSE connection, which stays open until the last of them calls `stop_auto_refresh()` or `destroy()`; destroying any other instance doesn't affect it.
+
 ## Quick Usage - Async Client
 
 ```python
