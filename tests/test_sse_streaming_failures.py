@@ -253,11 +253,72 @@ def test_streaming_recovers_from_a_real_503():
         while not events and time.time() < deadline:
             time.sleep(0.02)
     finally:
-        # disconnect() currently waits out its whole timeout, so keep it short.
-        client.disconnect(timeout=1)
+        client.disconnect(timeout=5)
         done.set()
         loop.call_soon_threadsafe(loop.stop)
         server.join(timeout=5)
 
     assert len(requests) == 2
     assert events and events[0]["type"] == "features"
+
+
+def test_disconnect_returns_once_the_session_is_stopped():
+    # The loop used to stop as soon as the streaming task ended, leaving the
+    # _stop_session() task that disconnect() waits on unfinished, so every
+    # disconnect blocked for its whole timeout and then logged a warning.
+    client = make_client()
+    loop_started = threading.Event()
+
+    async def stream_forever():
+        loop_started.set()
+        await asyncio.sleep(60)
+
+    with patch.object(client, "_init_session", side_effect=stream_forever), \
+            patch("atexit.register"):
+        client.connect()
+        assert loop_started.wait(5)
+
+        with patch("growthbook.growthbook.logger") as log:
+            started = time.monotonic()
+            client.disconnect(timeout=3)
+            elapsed = time.monotonic() - started
+
+    assert elapsed < 1
+    assert not client._sse_thread.is_alive()
+    log.warning.assert_not_called()
+
+
+def test_thread_exits_cleanly_when_disconnect_stops_the_loop_mid_drain():
+    # After its own timeout, disconnect() stops the loop. If that lands while
+    # the thread is waiting for leftover tasks, the thread must still exit
+    # without raising.
+    client = make_client()
+    draining = threading.Event()
+    crashes = []
+
+    async def stubborn():
+        draining.set()
+        while True:
+            try:
+                await asyncio.sleep(60)
+            except asyncio.CancelledError:
+                pass
+
+    async def leave_a_task_behind():
+        asyncio.get_running_loop().create_task(stubborn())
+
+    previous_hook = threading.excepthook
+    threading.excepthook = crashes.append
+    try:
+        with patch.object(client, "_init_session", side_effect=leave_a_task_behind), \
+                patch.object(SSEClient, "DRAIN_TIMEOUT", 30), \
+                patch("atexit.register"):
+            client.connect()
+            assert draining.wait(5)
+            client._loop.call_soon_threadsafe(client._loop.stop)
+            client._sse_thread.join(timeout=5)
+    finally:
+        threading.excepthook = previous_hook
+
+    assert not client._sse_thread.is_alive()
+    assert crashes == []

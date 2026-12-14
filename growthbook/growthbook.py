@@ -147,6 +147,8 @@ class InMemoryStickyBucketService(AbstractStickyBucketService):
 class SSEClient:
     # Ceiling for the reconnect backoff, in seconds.
     MAX_RECONNECT_DELAY = 300
+    # How long the thread waits for leftover tasks before closing its loop.
+    DRAIN_TIMEOUT = 5
 
     def __init__(
         self,
@@ -363,6 +365,17 @@ class SSEClient:
             # has already handed the client to a newer thread.
             if self._sse_thread is threading.current_thread():
                 self.is_running = False
+            # run_until_complete() returns as soon as the streaming task ends,
+            # which can leave _stop_session() (the task disconnect() waits on)
+            # unfinished. Let it finish, or disconnect() blocks for its whole
+            # timeout.
+            pending = [t for t in asyncio.all_tasks(self._loop) if not t.done()]
+            if pending:
+                try:
+                    self._loop.run_until_complete(asyncio.wait(pending, timeout=self.DRAIN_TIMEOUT))
+                except RuntimeError:
+                    # disconnect() gave up and stopped the loop mid-wait.
+                    logger.debug("SSE loop stopped while finishing pending tasks")
             self._loop.run_until_complete(self._loop.shutdown_asyncgens())
             self._loop.close()
 
