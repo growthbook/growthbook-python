@@ -289,6 +289,8 @@ client = GrowthBookClient(
 )
 ```
 
+Dropped connections, timeouts and `429`/`5xx` responses are retried with exponential backoff (5s doubling up to 5 minutes, reset after a successful connection). Any other `4xx` from the streaming endpoint (for example an invalid client key) stops streaming and logs an error saying background updates are inactive; features loaded at startup keep being served. The same applies to `GrowthBook(streaming=True)`.
+
 ### Concurrency and Thread Safety
 
 The async client is designed to be thread-safe and handle concurrent requests efficiently. You can safely use a single client instance across multiple coroutines. For web applications, you can create a single client instance at startup and share it across requests. Here's an example:
