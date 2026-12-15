@@ -104,6 +104,15 @@ def test_get_qs_override(getQueryStringOverride_data):
     assert getQueryStringOverride(id, url, numVariations) == expected
 
 
+@pytest.mark.parametrize("first", ["my-test=", "my-test"])
+def test_get_qs_override_keeps_empty_first_occurrence(first):
+    url = f"https://example.com/?{first}&my-test=1"
+    gb = GrowthBook(attributes={"id": "1"}, url=url)
+    result = gb.run(Experiment(key="my-test", variations=[0, 1]))
+    assert result.hashUsed is True
+    gb.destroy()
+
+
 @pytest.mark.parametrize(
     "value",
     [
