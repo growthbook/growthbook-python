@@ -23,6 +23,13 @@ from growthbook import (
 from growthbook.plugins.request_context import set_request_context, clear_request_context
 
 
+class MockQueryDict(dict):
+    """Django stores lists internally but items() exposes the last value."""
+
+    def items(self):
+        return ((key, values[-1]) for key, values in super().items())
+
+
 class MockDjangoRequest:
     """Mock Django-style request object."""
     
@@ -33,10 +40,10 @@ class MockDjangoRequest:
             'HTTP_REFERER': 'https://google.com',
             'REMOTE_ADDR': '192.168.1.100'
         }
-        self.GET = {
-            'utm_source': 'google',
-            'utm_campaign': 'summer2023'
-        }
+        self.GET = MockQueryDict({
+            'utm_source': ['google'],
+            'utm_campaign': ['summer2023']
+        })
         self.user = MagicMock()
         self.user.id = 12345
         self.user.is_authenticated = True
@@ -91,6 +98,29 @@ class TestRequestContextPlugin(unittest.TestCase):
         
         gb.destroy()
     
+    def test_django_repeated_utm_parameters_use_last_value_for_targeting(self):
+        request = MockDjangoRequest()
+        request.GET['utm_source'] = ['facebook', 'google']
+        request.GET['utm_medium'] = ['']
+        original = dict(request.GET)
+        plugin = request_context_plugin(request_extractor=lambda: request)
+        gb = GrowthBook(
+            features={
+                'campaign': {
+                    'defaultValue': False,
+                    'rules': [{'condition': {'utmSource': 'google'}, 'force': True}],
+                }
+            },
+            plugins=[plugin],
+        )
+        try:
+            self.assertEqual(gb.get_attributes()['utmSource'], 'google')
+            self.assertNotIn('utmMedium', gb.get_attributes())
+            self.assertTrue(gb.is_on('campaign'))
+            self.assertEqual(dict(request.GET), original)
+        finally:
+            gb.destroy()
+
     def test_client_side_attributes_override(self):
         """Test that client-side attributes override auto-detected values."""
         mock_request = MockDjangoRequest()
