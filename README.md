@@ -338,6 +338,59 @@ To use the built-in fetching and caching logic, in the `GrowthBook` constructor,
 
 Then, call the `load_features()` method to initiate the HTTP request with a cache layer.
 
+#### Request timeouts
+
+Feature fetches and remote-eval calls are bounded by `request_timeout`
+(seconds, applied to both connect and read), defaulting to 2 seconds. On
+timeout the SDK falls back to its cache or an inline payload, so a slow or
+unreachable endpoint bounds startup instead of blocking it.
+
+```python
+gb = GrowthBook(
+  api_host = "https://cdn.growthbook.io",
+  client_key = "sdk-abc123",
+  request_timeout = 5,          # seconds; None waits indefinitely
+)
+```
+
+`http_connect_timeout` and `http_read_timeout` override it per phase; either
+can be set on its own and the other inherits `request_timeout`. A value of `0`
+or below, NaN or infinity is rejected at construction rather than treated as
+"no timeout" —
+pass `None` to opt out (the sync client then waits indefinitely, the async
+client falls back to aiohttp's own 300-second limit). The same options apply
+to `Options` for the async client, and are validated when `GrowthBookClient`
+is constructed.
+
+The bound is per attempt and, on the pool the SDK creates, there are no
+retries: a request that times out fails over to the cache instead of being
+re-sent. A pool you assign yourself keeps its own retry policy (see below).
+
+Timeouts passed to `GrowthBook(...)` apply to that instance's requests only;
+constructing another instance doesn't change them. Anything an instance
+doesn't set falls back to the shared repository, so process-wide defaults can
+still be set once:
+
+```python
+from growthbook import feature_repo
+
+feature_repo.request_timeout = 5
+```
+
+The stale-while-revalidate background poller is shared by the process and
+keeps the timeouts of the instance that started it. The async client shares one
+feature repository per `(api_host, client_key)`, so a second `GrowthBookClient`
+with the same host and key uses the timeouts of the first one.
+
+A pool you assign to `feature_repo.http` (for example a `ProxyManager`) is kept
+as is, including its retry policy; only the timeouts are applied per request.
+Retries are disabled only on the pool the SDK creates itself.
+
+**Upgrading:** requests used to wait indefinitely (sync) or up to 300 seconds
+(async) by default. To keep that behavior, use `GrowthBook(request_timeout=None)`
+or `GrowthBookClient(Options(request_timeout=None))`. For sync clients only,
+you can also set `feature_repo.request_timeout = None` once for the whole process.
+
 Here's a full example:
 
 ```python

@@ -43,7 +43,9 @@ from .common_types import (
     FeatureRefreshStrategy,
     AbstractAsyncStickyBucketService,
     Experiment,
+    DEFAULT_REQUEST_TIMEOUT,
     build_remote_eval_payload,
+    resolve_request_timeouts,
     features_from_dict,
     features_to_dicts,
     snapshot_user_context,
@@ -162,10 +164,11 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                  client_key: str,
                  decryption_key: str = "",
                  cache_ttl: int = 60,
-                 http_connect_timeout: Optional[int] = None,
-                 http_read_timeout: Optional[int] = None,
+                 http_connect_timeout: Optional[float] = None,
+                 http_read_timeout: Optional[float] = None,
                  remote_eval_cache_size: int = 1000,
-                 remote_eval: bool = False) -> None:
+                 remote_eval: bool = False,
+                 request_timeout: Optional[float] = DEFAULT_REQUEST_TIMEOUT) -> None:
         FeatureRepository.__init__(self)
         self._api_host = api_host
         self._client_key = client_key
@@ -186,6 +189,7 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         self._callbacks: List[Callable[[Dict[str, Any]], Awaitable[None]]] = []
         self._last_successful_refresh: Optional[datetime] = None
         self._refresh_in_progress = asyncio.Lock()
+        self.request_timeout = request_timeout
         self.http_connect_timeout = http_connect_timeout
         self.http_read_timeout = http_read_timeout
 
@@ -649,6 +653,14 @@ class GrowthBookClient:
             else Options(**options) if options
             else Options()
         )
+        # Fail fast, like the sync constructor: otherwise a bad value only
+        # raises inside the first fetch, where the fetch's error handling
+        # swallows it and the client silently runs without features.
+        resolve_request_timeouts(
+            self.options.request_timeout,
+            self.options.http_connect_timeout,
+            self.options.http_read_timeout,
+        )
 
         if self.options.remote_eval:
             validate_remote_eval_options(
@@ -721,6 +733,7 @@ class GrowthBookClient:
                 self.options.http_read_timeout,
                 self.options.remote_eval_cache_size,
                 self.options.remote_eval,
+                self.options.request_timeout,
             )
             if self.options.client_key
             else None

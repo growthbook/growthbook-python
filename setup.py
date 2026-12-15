@@ -11,7 +11,7 @@ with open(path.join(this_directory, 'README.md'), encoding='utf-8') as f:
 requirements = [
     'cryptography', 
     'typing_extensions>=4.5',
-    'urllib3',
+    'urllib3>=1.26.0',  # Retry(other=...) used for no-retry requests
     'aiohttp>=3.6.0',  # For async HTTP support
 ]
 
