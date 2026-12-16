@@ -2547,6 +2547,8 @@ def test_gb_start_auto_refresh_delegates_to_feature_repo(gb_factory):
         handler=gb._dispatch_sse_event,
         per_instance=False,
         streaming_timeout=60,
+        decryption_key="",
+        cache_ttl=600,
     )
 
 def test_gb_start_auto_refresh_passes_dispatch_as_callback(make_gb_simple):

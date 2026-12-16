@@ -165,6 +165,40 @@ def test_stream_stays_open_after_its_last_instance_stops(make_gb):
     assert "for-later" in later.get_features()
 
 
+def test_payload_streamed_with_no_instance_reaches_the_next_one(make_gb):
+    # The stream stays open after the last instance leaves, so the repository
+    # must apply events itself, or the next instance loads the stale cache and
+    # gets no fresh event to correct it.
+    make_gb("key-a", streaming=True).destroy()
+
+    stream_for("key-a").emit("features", payload("while-nobody-home"))
+
+    later = make_gb("key-a", streaming=True)
+    assert "while-nobody-home" in later.get_features()
+
+
+def test_features_updated_with_no_instance_refreshes_the_cache(make_gb, fetches):
+    make_gb("key-a", streaming=True).destroy()
+    fetches.clear()
+
+    with patch.object(feature_repo, "_fetch_features", return_value=payload("refetched")):
+        stream_for("key-a").emit("features-updated")
+
+    later = make_gb("key-a", streaming=True)
+    assert "refetched" in later.get_features()
+    assert fetches == []  # served from the refreshed cache
+
+
+def test_remote_eval_events_with_no_instance_leave_the_cdn_cache_alone(make_gb):
+    with patch.object(feature_repo, "_fetch_and_decode_post", return_value=payload("x")):
+        make_gb("key-a", streaming=True, remote_eval=True).destroy()
+
+    with patch.object(feature_repo, "_fetch_features") as fetch:
+        stream_for("key-a").emit("features-updated")
+
+    fetch.assert_not_called()
+
+
 def test_stop_auto_refresh_on_the_repo_closes_streams_but_keeps_subscribers(make_gb):
     gb = make_gb("key-a", streaming=True)
     stream = stream_for("key-a")

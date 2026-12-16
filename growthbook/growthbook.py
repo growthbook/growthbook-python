@@ -414,12 +414,18 @@ class _SharedStream:
     """One SSE connection for an (api_host, client_key), shared by every
     GrowthBook instance streaming that key."""
 
-    def __init__(self) -> None:
+    def __init__(self, api_host: str, client_key: str) -> None:
+        self.api_host = api_host
+        self.client_key = client_key
         self.client: Optional[SSEClient] = None
         # (handler ref, per_instance). Per-instance handlers (remote eval) each
         # get every event; of the rest, the first that handles it wins, and the
         # payload it loads reaches the others through the keyed callbacks.
         self.handlers: List[Tuple[_CallbackRef, bool]] = []
+        # (decryption_key, cache_ttl) from the latest CDN-mode subscriber, so
+        # the repository can keep the key's cached payload current while no
+        # instance is subscribed (see _update_cache_from_event).
+        self.cdn_settings: Optional[Tuple[str, int]] = None
 
     def live_handlers(self) -> List[Tuple[StreamEventHandler, bool]]:
         alive: List[Tuple[StreamEventHandler, bool]] = []
@@ -951,6 +957,8 @@ class FeatureRepository(object):
         handler: StreamEventHandler,
         per_instance: bool = False,
         streaming_timeout: int = 30,
+        decryption_key: str = "",
+        cache_ttl: int = 600,
     ) -> None:
         """Deliver SSE events for (api_host, client_key) to `handler`.
 
@@ -959,14 +967,17 @@ class FeatureRepository(object):
         Among the others, the first that handles an event wins (see
         StreamEventHandler), since the payload it loads reaches the rest
         through the keyed feature-update callbacks. A bound-method handler is
-        held weakly, like keyed feature-update callbacks."""
+        held weakly, like keyed feature-update callbacks.
+
+        `decryption_key` and `cache_ttl` (CDN mode) let the repository keep
+        the key's cached payload current while no instance is subscribed."""
         if not client_key:
             raise ValueError("Must specify `client_key` to start features streaming")
         key = self._feature_key(api_host, client_key)
         with self._streams_lock:
             stream = self._streams.get(key)
             if stream is None:
-                stream = _SharedStream()
+                stream = _SharedStream(api_host, client_key)
                 stream.client = SSEClient(
                     api_host=api_host,
                     client_key=client_key,
@@ -976,6 +987,8 @@ class FeatureRepository(object):
                 self._streams[key] = stream
             if all(h != handler for h, _ in stream.live_handlers()):
                 stream.handlers.append((_callback_ref(handler), per_instance))
+            if not per_instance:
+                stream.cdn_settings = (decryption_key, cache_ttl)
             client = stream.client
         # Idempotent while running; restarts a stream that stopped
         if client is not None:
@@ -1004,11 +1017,42 @@ class FeatureRepository(object):
         # Shared handlers are tried in order until one handles the event, so
         # one instance failing to fetch or decrypt doesn't drop the update for
         # every instance on the key.
-        for handler in [h for h, per_instance in handlers if not per_instance]:
+        shared = [h for h, per_instance in handlers if not per_instance]
+        for handler in shared:
             if self._call_stream_handler(handler, event) is not False:
                 break
+        if not shared:
+            # Nobody on the key right now: keep its cached payload current, or
+            # the next instance would load a stale one and, reusing the open
+            # stream, get no fresh event to correct it.
+            try:
+                self._update_cache_from_event(stream, event)
+            except Exception as e:
+                logger.warning(f"Error updating the cache from a streaming event: {e}")
         for handler in [h for h, per_instance in handlers if per_instance]:
             self._call_stream_handler(handler, event)
+
+    def _update_cache_from_event(self, stream: _SharedStream, event: Dict[str, Any]) -> None:
+        """Apply a streamed event to the key's CDN cache entry, like the JS
+        SDK does for keys with no subscribed instance. Remote-eval payloads are
+        per user and stay with their instances."""
+        if stream.cdn_settings is None:
+            return
+        decryption_key, ttl = stream.cdn_settings
+        event_type = event.get("type")
+        if event_type == "features-updated":
+            self.load_features(
+                stream.api_host, stream.client_key, decryption_key, ttl, force_refresh=True
+            )
+        elif event_type == "features":
+            decoded = json.loads(event.get("data") or "{}")
+            if not decoded:
+                return
+            data = self.decrypt_response(decoded, decryption_key)
+            if data is None:
+                return
+            self.cache.set(self._feature_key(stream.api_host, stream.client_key), data, ttl)
+            self._notify_feature_update_callbacks(data, stream.api_host, stream.client_key)
 
     @staticmethod
     def _call_stream_handler(handler: StreamEventHandler, event: Dict[str, Any]) -> Optional[bool]:
@@ -1457,6 +1501,8 @@ class GrowthBook(object):
             handler=self._dispatch_sse_event,
             per_instance=self._remoteEval,
             streaming_timeout=self._streaming_timeout,
+            decryption_key=self._decryption_key,
+            cache_ttl=self._cache_ttl,
         )
 
     @deprecated("startAutoRefresh is deprecated, use start_auto_refresh instead")
