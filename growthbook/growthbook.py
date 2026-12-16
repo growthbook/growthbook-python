@@ -371,11 +371,18 @@ class SSEClient:
         if self._connection_was_stable():
             self._failures = 0
         self._failures += 1
-        delay: float = self.reconnect_delay * (1 << min(self._failures - 1, 16))
+        ceiling = max(self.MAX_RECONNECT_DELAY, self.reconnect_delay)
+        # Cap the base at half the ceiling so the jitter below still spreads
+        # retries once the backoff tops out, instead of min() pinning every
+        # client to exactly the ceiling.
+        delay: float = min(
+            self.reconnect_delay * (1 << min(self._failures - 1, 16)),
+            max(ceiling / 2, self.reconnect_delay),
+        )
         # Jitter, as in the TS SDK, keeps a fleet of clients from reconnecting
         # in lockstep after an outage.
         delay *= 1 + random.random()
-        return min(delay, max(self.MAX_RECONNECT_DELAY, self.reconnect_delay))
+        return min(delay, ceiling)
 
     async def _wait_for_reconnect(self) -> None:
         delay = self._next_reconnect_delay()

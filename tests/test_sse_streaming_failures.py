@@ -158,7 +158,9 @@ def test_reconnect_delay_doubles_and_is_capped():
 
     delays = [client._next_reconnect_delay() for _ in range(9)]
 
-    assert delays == [5, 10, 20, 40, 80, 160, 300, 300, 300]
+    # The base stops at half the 300s ceiling; jitter (pinned to 0 here)
+    # spreads the capped retries between 150s and 300s.
+    assert delays == [5, 10, 20, 40, 80, 150, 150, 150, 150]
 
 
 def test_reconnect_delay_cap_never_undercuts_the_base_delay():
@@ -174,7 +176,22 @@ def test_reconnect_delay_is_jittered_within_double_and_capped():
         delays = [client._next_reconnect_delay() for _ in range(9)]
 
     assert delays[0] == pytest.approx(9.95)
-    assert delays[-1] == 300
+    assert delays[-1] == pytest.approx(298.5)
+
+
+def test_capped_retries_keep_their_jitter():
+    # Once the backoff tops out, different random values must still give
+    # different delays, or a fleet retries in lockstep every 5 minutes.
+    client = make_client(reconnect_delay=5)
+    client._failures = 20
+
+    capped = []
+    for r in (0.0, 0.5, 0.99):
+        with patch("growthbook.growthbook.random.random", return_value=r):
+            capped.append(client._next_reconnect_delay())
+
+    assert capped == pytest.approx([150, 225, 298.5])
+    assert all(d <= SSEClient.MAX_RECONNECT_DELAY for d in capped)
 
 
 @pytest.mark.asyncio

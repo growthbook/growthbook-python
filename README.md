@@ -289,7 +289,7 @@ client = GrowthBookClient(
 )
 ```
 
-Dropped connections, timeouts, streams closed by the server and HTTP errors are retried with exponential backoff and jitter (from 5s, doubling up to 5 minutes), like the TypeScript SDK. The backoff resets once a connection delivers an event or stays open for a minute. A `4xx` other than `429` (for example an invalid client key) also logs an error saying background updates are inactive until the endpoint succeeds; features loaded at startup keep being served. The same applies to `GrowthBook(streaming=True)`.
+Dropped connections, timeouts, streams closed by the server and HTTP errors are retried with exponential backoff and jitter (from 5s, doubling up to 5 minutes, with later retries spread between 2.5 and 5 minutes), like the TypeScript SDK. The backoff resets once a connection delivers an event or stays open for a minute. A `4xx` other than `429` (for example an invalid client key) also logs an error saying background updates are inactive until the endpoint succeeds; features loaded at startup keep being served. The same applies to `GrowthBook(streaming=True)`.
 
 ### Concurrency and Thread Safety
 
