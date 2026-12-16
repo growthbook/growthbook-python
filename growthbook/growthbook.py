@@ -6,6 +6,7 @@ More info at https://www.growthbook.io
 """
 import atexit
 import json
+import random
 import threading
 import logging
 import warnings
@@ -46,11 +47,11 @@ from .common_types import (
 )
 
 from base64 import b64decode
-from time import time
+from time import monotonic, time
 import aiohttp
 import asyncio
 
-from aiohttp.client_exceptions import ClientConnectorError, ClientResponseError, ClientPayloadError
+from aiohttp.client_exceptions import ClientResponseError
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives import padding
 from urllib3 import PoolManager, Timeout
@@ -145,6 +146,16 @@ class InMemoryStickyBucketService(AbstractStickyBucketService):
 
 
 class SSEClient:
+    # Ceiling for the reconnect backoff, in seconds.
+    MAX_RECONNECT_DELAY = 300
+    # A connection that delivered an event or stayed open this long (seconds)
+    # counts as healthy and resets the backoff.
+    STABLE_CONNECTION_SECONDS = 60
+    # How long the thread waits for leftover tasks before closing its loop.
+    DRAIN_TIMEOUT = 5
+    # How long tasks still pending after the drain get to handle cancellation.
+    CANCEL_TIMEOUT = 1
+
     def __init__(
         self,
         api_host: str,
@@ -166,6 +177,13 @@ class SSEClient:
         self._loop: Optional[asyncio.AbstractEventLoop] = None
 
         self.is_running = False
+        # Consecutive failed connection attempts; drives the reconnect backoff.
+        self._failures = 0
+        # State of the current connection attempt, used to decide whether it
+        # was healthy enough to reset the backoff.
+        self._connected_at: Optional[float] = None
+        self._received_event = False
+        self._atexit_registered = False
 
         self.headers = {
             "Accept": "application/json; q=0.5, text/event-stream",
@@ -182,9 +200,14 @@ class SSEClient:
             return
 
         self.is_running = True
+        self._failures = 0
         self._sse_thread = threading.Thread(target=self._run_sse_channel, daemon=True)
         self._sse_thread.start()
-        atexit.register(self.disconnect)
+        # connect() runs again whenever streaming is restarted; registering
+        # each time would pile up handlers that pin this client.
+        if not self._atexit_registered:
+            atexit.register(self.disconnect)
+            self._atexit_registered = True
 
     def disconnect(self, timeout: float = 10) -> None:
         """Gracefully disconnect with timeout"""
@@ -224,31 +247,50 @@ class SSEClient:
         
         try:
             while self.is_running:
+                self._connected_at = None
+                self._received_event = False
                 try:
-                    async with aiohttp.ClientSession(headers=self.headers, 
+                    async with aiohttp.ClientSession(headers=self.headers,
                         timeout=aiohttp.ClientTimeout(connect=self.timeout)) as session:
                         self._sse_session = session
 
                         async with session.get(url) as response:
                             response.raise_for_status()
+                            self._connected_at = monotonic()
                             await self._process_response(response)
+                    if self.is_running:
+                        # The server ended the stream. Back off like any other
+                        # failure, so an endpoint that answers 200 and hangs up
+                        # cannot drive a tight reconnect loop.
+                        logger.warning("Streaming connection closed by the server")
+                        await self._wait_for_reconnect()
                 except ClientResponseError as e:
-                    logger.error(f"Streaming error, closing connection: {e.status} {e.message}")
-                    self.is_running = False
-                    break
-                except (ClientConnectorError, ClientPayloadError) as e:
-                    logger.error(f"Streaming error: {e}")
+                    if e.status == 429 or e.status >= 500:
+                        logger.error(f"Streaming error: {e.status} {e.message}")
+                    else:
+                        # Retried with backoff like the TS SDK. Stopping would
+                        # not stick anyway: every new GrowthBook(streaming=True)
+                        # calls connect() again.
+                        logger.error(
+                            f"Streaming is enabled, but not active: the streaming endpoint "
+                            f"returned {e.status} {e.message}. Features will not be updated "
+                            f"in the background until it succeeds."
+                        )
                     await self._wait_for_reconnect()
-                    if not self.is_running:
-                        break  # type: ignore[unreachable]
-                except TimeoutError:
-                    logger.warning(f"Streaming connection timed out after {self.timeout} seconds.")
-                    await self._wait_for_reconnect()
-                    if not self.is_running:
-                        break  # type: ignore[unreachable]
                 except asyncio.CancelledError:
                     logger.debug("SSE session cancelled")
                     break
+                except (asyncio.TimeoutError, TimeoutError):
+                    # aiohttp raises asyncio.TimeoutError, which is not the
+                    # builtin TimeoutError before Python 3.11.
+                    logger.warning(f"Streaming connection timed out after {self.timeout} seconds.")
+                    await self._wait_for_reconnect()
+                except Exception as e:
+                    # Anything else (connection errors, a malformed stream) is
+                    # retried; letting it escape would kill the thread and leave
+                    # streaming stopped without a trace.
+                    logger.error(f"Streaming error: {e!r}")
+                    await self._wait_for_reconnect()
                 finally:
                     await self._close_session()
         except asyncio.CancelledError:
@@ -290,6 +332,7 @@ class SSEClient:
                     # a cache-invalidation signal. Gating dispatch on
                     # `'data' in event_data` would silently drop them.
                     if 'type' in event_data:
+                        self._received_event = True
                         try:
                             self.on_event(event_data)
                         except Exception as e:
@@ -299,6 +342,7 @@ class SSEClient:
             # Process any remaining event data (stream closed without a
             # trailing blank line).
             if 'type' in event_data:
+                self._received_event = True
                 try:
                     self.on_event(event_data)
                 except Exception as e:
@@ -310,10 +354,41 @@ class SSEClient:
             logger.warning(f"Error processing SSE response: {e}")
             raise
 
+    def _connection_was_stable(self) -> bool:
+        """True if the last connection delivered an event or stayed open for
+        STABLE_CONNECTION_SECONDS. A bare 2xx is not enough: an endpoint that
+        accepts and immediately drops connections must still back off."""
+        if self._received_event:
+            return True
+        return (
+            self._connected_at is not None
+            and monotonic() - self._connected_at >= self.STABLE_CONNECTION_SECONDS
+        )
+
+    def _next_reconnect_delay(self) -> float:
+        """Doubles per consecutive failure from `reconnect_delay`, with jitter,
+        capped. A stable connection resets the backoff."""
+        if self._connection_was_stable():
+            self._failures = 0
+        self._failures += 1
+        ceiling = max(self.MAX_RECONNECT_DELAY, self.reconnect_delay)
+        # Cap the base at half the ceiling so the jitter below still spreads
+        # retries once the backoff tops out, instead of min() pinning every
+        # client to exactly the ceiling.
+        delay: float = min(
+            self.reconnect_delay * (1 << min(self._failures - 1, 16)),
+            max(ceiling / 2, self.reconnect_delay),
+        )
+        # Jitter, as in the TS SDK, keeps a fleet of clients from reconnecting
+        # in lockstep after an outage.
+        delay *= 1 + random.random()
+        return min(delay, ceiling)
+
     async def _wait_for_reconnect(self) -> None:
-        logger.info(f"Attempting to reconnect streaming in {self.reconnect_delay} seconds")
+        delay = self._next_reconnect_delay()
+        logger.info(f"Attempting to reconnect streaming in {delay} seconds")
         try:
-            await asyncio.sleep(self.reconnect_delay)
+            await asyncio.sleep(delay)
         except asyncio.CancelledError:
             logger.debug("Reconnect wait cancelled")
             raise
@@ -324,15 +399,53 @@ class SSEClient:
             logger.debug("Streaming session closed.")
 
     def _run_sse_channel(self) -> None:
-        self._loop = asyncio.new_event_loop()
-        
+        # Keep a local reference: connect() may replace self._loop with a
+        # newer thread's loop before this thread finishes cleaning up.
+        loop = asyncio.new_event_loop()
+        self._loop = loop
+
         try:
-            self._loop.run_until_complete(self._init_session())
+            loop.run_until_complete(self._init_session())
         except asyncio.CancelledError:
             pass
+        except Exception:
+            logger.exception("Streaming stopped unexpectedly")
         finally:
-            self._loop.run_until_complete(self._loop.shutdown_asyncgens())
-            self._loop.close()
+            # A dead thread must not keep reporting itself as running, or
+            # connect() refuses to start streaming again. Skip when connect()
+            # has already handed the client to a newer thread.
+            if self._sse_thread is threading.current_thread():
+                self.is_running = False
+            self._finish_pending_tasks(loop)
+            loop.run_until_complete(loop.shutdown_asyncgens())
+            loop.close()
+
+    def _finish_pending_tasks(self, loop: asyncio.AbstractEventLoop) -> None:
+        """Let leftover tasks finish before the loop closes, then cancel the rest.
+
+        run_until_complete() returns as soon as the streaming task ends, which
+        can leave _stop_session() (the task disconnect() waits on) unfinished.
+        Letting it finish keeps disconnect() from blocking for its whole timeout.
+        """
+        pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+        if not pending:
+            return
+        try:
+            loop.run_until_complete(asyncio.wait(pending, timeout=self.DRAIN_TIMEOUT))
+        except RuntimeError:
+            # disconnect() gave up and stopped the loop mid-wait.
+            logger.debug("SSE loop stopped while finishing pending tasks")
+
+        # Re-read the task list: an interrupted wait leaves its own task behind.
+        pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+        if not pending:
+            return
+        for task in pending:
+            task.cancel()
+        try:
+            loop.run_until_complete(asyncio.wait(pending, timeout=self.CANCEL_TIMEOUT))
+        except RuntimeError:
+            logger.debug("SSE loop stopped while cancelling pending tasks")
 
     async def _stop_session(self, timeout: float = 10) -> None:
         """Stop the SSE session and cancel all tasks with timeout"""

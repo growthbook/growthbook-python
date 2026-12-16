@@ -2733,14 +2733,18 @@ async def test_init_session_connects_and_processes():
         await client._init_session()
 
 @pytest.mark.asyncio
-async def test_init_session_stops_on_4xx():
-    """HTTP 4xx stops is_running (not connect)."""
+async def test_init_session_retries_4xx_with_backoff():
+    """HTTP 4xx is retried after a backoff, like the TS SDK."""
     from aiohttp.client_exceptions import ClientResponseError
 
     client=make_sse_client(on_event=MagicMock())
     client.is_running=True
 
-    with patch("aiohttp.ClientSession") as mock_session_cls:
+    async def stop_during_backoff(delay):
+        client.is_running=False
+
+    with patch("aiohttp.ClientSession") as mock_session_cls,\
+            patch("asyncio.sleep",new=AsyncMock(side_effect=stop_during_backoff)) as mock_sleep:
         mock_session=AsyncMock()
         mock_session.__aenter__=AsyncMock(return_value=mock_session)
         mock_session.__aexit__=AsyncMock(return_value=False)
@@ -2756,7 +2760,8 @@ async def test_init_session_stops_on_4xx():
 
         await client._init_session()
 
-    assert not client.is_running
+    mock_sleep.assert_awaited_once()
+    mock_session.get.assert_called_once()
 
 def test_connect_starts_thread():
     client=make_sse_client(on_event=MagicMock())
@@ -2795,10 +2800,11 @@ def test_custom_headers_merged():
 
 @pytest.mark.asyncio
 async def test_wait_for_reconnect_sleeps():
-    """_wait_for_reconnect waits reconnect_delay s."""
+    """The first reconnect waits reconnect_delay s (before jitter)."""
     client=make_sse_client(on_event=MagicMock(),reconnect_delay=7)
 
-    with patch("asyncio.sleep",new=AsyncMock()) as mock_sleep:
+    with patch("asyncio.sleep",new=AsyncMock()) as mock_sleep,\
+            patch("growthbook.growthbook.random.random",return_value=0.0):
         await client._wait_for_reconnect()
 
     mock_sleep.assert_called_once_with(7)
