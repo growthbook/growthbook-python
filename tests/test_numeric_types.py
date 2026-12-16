@@ -80,6 +80,12 @@ class TestNumericAttributeTypes(unittest.TestCase):
         self.assertEqual(result.experimentResult.hashValue, 123)
         self.assertIsInstance(result.experimentResult.hashValue, float)
 
+    def test_nested_array_values(self):
+        nested = {"$elemMatch": {"$elemMatch": {"$gt": 1}}}
+        self.assertFalse(evalCondition({"a": [[Decimal("sNaN")]]}, {"a": nested}))
+        self.assertTrue(evalCondition({"a": [[Decimal("0.1")]]},
+                                      {"a": {"$elemMatch": {"$elemMatch": {"$eq": 0.1}}}}))
+
     def test_numpy_scalars(self):
         np = pytest.importorskip("numpy")
         for value in (np.int64(5), np.float32(5)):

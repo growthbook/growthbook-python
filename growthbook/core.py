@@ -333,6 +333,11 @@ def _to_native_number(v: Any) -> Any:
     except OverflowError:
         return math.inf if v > 0 else -math.inf
 
+def _native_attribute(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_to_native_number(v) for v in value]
+    return _to_native_number(value)
+
 def getType(attributeValue: Any) -> str:
     if attributeValue is None:
         return "null"
@@ -361,9 +366,7 @@ def getPath(attributes: Dict[str, Any], path: str) -> Any:
             current = current[int(segment)]
         else:
             return None
-    if isinstance(current, list):
-        return [_to_native_number(v) for v in current]
-    return _to_native_number(current)
+    return _native_attribute(current)
 
 def _is_array_index(key: str, length: int) -> bool:
     """Whether `key` is a canonical index below `length`, such as "0" but not "01" or "-0"."""
@@ -456,6 +459,7 @@ def _elem_match(
         # array members and must still be tested against the condition.
         if item is None:
             continue
+        item = _native_attribute(item)
         if on_value:
             r = _eval_condition_value(condition, item, savedGroups, visited=visited)
         else:
