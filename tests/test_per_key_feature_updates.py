@@ -2,7 +2,9 @@
 (api_host, client_key): instances on one key never see another key's payload,
 every instance on a key gets streamed updates, and one instance stopping or
 being destroyed doesn't end streaming for the others."""
+import gc
 import json
+import weakref
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -145,16 +147,98 @@ def test_destroying_a_non_streaming_instance_keeps_streaming(make_gb):
     assert "after-destroy" in streaming.get_features()
 
 
-def test_stream_closes_when_its_last_instance_stops(make_gb):
+def test_stream_stays_open_after_its_last_instance_stops(make_gb):
+    # Like the JS SDK: per-request instances reuse the key's connection
+    # instead of opening and closing one per request.
     first = make_gb("key-a", streaming=True)
     second = make_gb("key-a", streaming=True)
     stream = stream_for("key-a")
 
     first.destroy()
+    second.stop_auto_refresh()
     assert stream.connected
 
-    second.stop_auto_refresh()
+    later = make_gb("key-a", streaming=True)
+    assert stream_for("key-a") is stream
+    assert len(FakeSSE.instances) == 1
+    stream.emit("features", payload("for-later"))
+    assert "for-later" in later.get_features()
+
+
+def test_stop_auto_refresh_on_the_repo_closes_streams_but_keeps_subscribers(make_gb):
+    gb = make_gb("key-a", streaming=True)
+    stream = stream_for("key-a")
+
+    feature_repo.stopAutoRefresh()
     assert not stream.connected
+
+    make_gb("key-a", streaming=True)
+    stream_for("key-a").emit("features", payload("after-restart"))
+    assert "after-restart" in gb.get_features()
+
+
+def test_dropped_instance_is_released_and_stops_receiving(fetches):
+    # An instance dropped without destroy() must not stay pinned by the
+    # process-wide repository, or a remote-eval one would refetch on every event.
+    gb = GrowthBook(api_host=HOST, client_key="key-a", streaming=True)
+    ref = weakref.ref(gb)
+    stream = stream_for("key-a")
+
+    del gb
+    gc.collect()
+
+    assert ref() is None
+    key = feature_repo._feature_key(HOST, "key-a")
+    stream.emit("features", payload("nobody-home"))
+    assert feature_repo._streams[key].handlers == []
+    # Dead keyed callbacks are pruned on the key's next payload.
+    feature_repo.load_features(HOST, "key-a", force_refresh=True)
+    assert key not in feature_repo._keyed_feature_update_callbacks
+
+
+def test_next_instance_handles_the_event_when_the_first_cannot(make_gb, fetches):
+    first = make_gb("key-a", streaming=True)
+    second = make_gb("key-a", streaming=True)
+    fetches.clear()
+
+    with patch.object(first, "load_features", return_value=False):
+        stream_for("key-a").emit("features-updated")
+
+    assert fetches == ["key-a"]
+    assert "initial-key-a" in second.get_features()
+
+
+def test_undecryptable_payload_falls_through_to_the_next_instance(make_gb):
+    first = make_gb("key-a", streaming=True)
+    second = make_gb("key-a", streaming=True)
+
+    with patch.object(first, "_features_event_handler", return_value=False):
+        stream_for("key-a").emit("features", payload("decrypted-by-second"))
+
+    assert "decrypted-by-second" in second.get_features()
+    assert "decrypted-by-second" in first.get_features()
+
+
+def test_trailing_slash_in_api_host_shares_the_key(make_gb):
+    gb_plain = GrowthBook(api_host=HOST, client_key="key-a", streaming=True)
+    gb_slash = GrowthBook(api_host=HOST + "/", client_key="key-a", streaming=True)
+    try:
+        stream_for("key-a").emit("features", payload("shared"))
+
+        assert len(FakeSSE.instances) == 1
+        assert "shared" in gb_plain.get_features()
+        assert "shared" in gb_slash.get_features()
+    finally:
+        gb_plain.destroy()
+        gb_slash.destroy()
+
+
+def test_unattributed_payload_does_not_reach_keyed_instances(make_gb):
+    gb = make_gb("key-a")
+
+    feature_repo._notify_feature_update_callbacks(payload("unattributed"))
+
+    assert "unattributed" not in gb.get_features()
 
 
 def test_remaining_instance_keeps_receiving_after_the_first_is_destroyed(make_gb):

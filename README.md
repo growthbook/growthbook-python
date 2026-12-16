@@ -176,7 +176,7 @@ def index(request):
     # ...
 ```
 
-Instances in one process share fetched payloads per `api_host` and `client_key`: a payload loaded for one client key only updates instances on that key. With `streaming=True`, every instance on a key shares one SSE connection, which stays open until the last of them calls `stop_auto_refresh()` or `destroy()`; destroying any other instance doesn't affect it.
+Instances in one process share fetched payloads per `api_host` and `client_key`: a payload loaded for one client key only updates instances on that key. With `streaming=True`, every instance on a key shares one SSE connection. As in the JavaScript SDK, the connection stays open after `stop_auto_refresh()` or `destroy()`, so instances created per request reuse it instead of reconnecting; call `feature_repo.stopAutoRefresh()` to close every stream. Instances you drop without calling `destroy()` stop receiving updates once they are garbage collected.
 
 ## Quick Usage - Async Client
 
