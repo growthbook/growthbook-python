@@ -99,9 +99,7 @@ class CacheEntry(object):
         self.ttl = ttl
         self.expires = time() + ttl
 
-    def update(self, value: Dict[str, Any], ttl: Optional[int] = None) -> None:
-        if ttl is not None:
-            self.ttl = ttl
+    def update(self, value: Dict[str, Any]) -> None:
         self.value = value
         self.expires = time() + self.ttl
 
@@ -118,10 +116,7 @@ class InMemoryFeatureCache(AbstractFeatureCache):
         return None
 
     def set(self, key: str, value: Dict[str, Any], ttl: int) -> None:
-        if key in self.cache:
-            self.cache[key].update(value, ttl)
-        else:
-            self.cache[key] = CacheEntry(value, ttl)
+        self.cache[key] = CacheEntry(value, ttl)
 
     def clear(self) -> None:
         self.cache.clear()
