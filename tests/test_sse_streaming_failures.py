@@ -1,5 +1,6 @@
-"""SSEClient must not stop streaming silently: transient failures are retried
-with backoff, terminal ones are reported, and a dead thread can be restarted."""
+"""SSEClient must not stop streaming silently: failures are retried with
+jittered backoff (like the TS SDK), client errors are reported, and a dead
+thread can be restarted."""
 import asyncio
 import threading
 import time
@@ -7,11 +8,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from aiohttp import web
-from aiohttp.client_exceptions import (
-    ClientResponseError,
-    ConnectionTimeoutError,
-    ServerDisconnectedError,
-)
+from aiohttp.client_exceptions import ClientResponseError, ServerDisconnectedError
 
 from growthbook.growthbook import SSEClient
 
@@ -55,14 +52,25 @@ def fake_session(client, outcomes):
     return session, calls, stop
 
 
-async def run_session(client, outcomes):
+@pytest.fixture(autouse=True)
+def no_jitter():
+    """Pin the jitter to its lower bound so delays are exact."""
+    with patch("growthbook.growthbook.random.random", return_value=0.0):
+        yield
+
+
+async def run_session(client, outcomes, process=None):
     session, calls, stop = fake_session(client, outcomes)
     client.is_running = True
     with patch("aiohttp.ClientSession", return_value=session), \
-            patch.object(client, "_process_response", side_effect=stop), \
+            patch.object(client, "_process_response", side_effect=process or stop), \
             patch("asyncio.sleep", new=AsyncMock()) as sleep:
         await client._init_session()
     return calls, sleep
+
+
+def sleeps(sleep):
+    return [c.args[0] for c in sleep.await_args_list]
 
 
 @pytest.mark.asyncio
@@ -78,18 +86,28 @@ async def test_transient_http_status_is_retried(status):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("status", [401, 403, 404])
-async def test_client_error_stops_and_says_streaming_is_inactive(status):
+@pytest.mark.parametrize("status", [401, 403, 404, 408])
+async def test_client_error_is_retried_and_says_streaming_is_inactive(status):
+    # Like the TS SDK. Stopping would not stick: every new
+    # GrowthBook(streaming=True) calls connect() again, without backoff.
     client = make_client()
 
     with patch("growthbook.growthbook.logger") as log:
         calls, sleep = await run_session(client, [status, None])
 
-    assert len(calls) == 1
-    sleep.assert_not_awaited()
-    assert not client.is_running
+    assert len(calls) == 2
+    sleep.assert_awaited_once()
     messages = " ".join(str(c) for c in log.error.call_args_list)
     assert "not active" in messages and str(status) in messages
+
+
+@pytest.mark.asyncio
+async def test_repeated_client_errors_back_off():
+    client = make_client(reconnect_delay=5)
+
+    _, sleep = await run_session(client, [401, 401, 401, None])
+
+    assert sleeps(sleep) == [5, 10, 20]
 
 
 @pytest.mark.asyncio
@@ -98,7 +116,7 @@ async def test_connect_timeout_is_retried():
     # before Python 3.11 and used to kill the thread.
     client = make_client()
 
-    calls, _ = await run_session(client, [ConnectionTimeoutError("timeout"), None])
+    calls, _ = await run_session(client, [asyncio.TimeoutError(), None])
 
     assert len(calls) == 2
 
@@ -149,10 +167,36 @@ def test_reconnect_delay_cap_never_undercuts_the_base_delay():
     assert client._next_reconnect_delay() == 600
 
 
-@pytest.mark.asyncio
-async def test_backoff_resets_after_a_successful_connection():
+def test_reconnect_delay_is_jittered_within_double_and_capped():
     client = make_client(reconnect_delay=5)
-    session, _, _ = fake_session(client, [503, 503, None, 503, None])
+
+    with patch("growthbook.growthbook.random.random", return_value=0.99):
+        delays = [client._next_reconnect_delay() for _ in range(9)]
+
+    assert delays[0] == pytest.approx(9.95)
+    assert delays[-1] == 300
+
+
+@pytest.mark.asyncio
+async def test_backoff_resets_after_a_connection_that_delivered_an_event():
+    client = make_client(reconnect_delay=5)
+    streams = []
+
+    async def process(response):
+        streams.append(response)
+        if len(streams) == 1:
+            client._received_event = True  # an event arrived, then the server hung up
+        else:
+            client.is_running = False
+
+    _, sleep = await run_session(client, [503, 503, None, 503, None], process)
+
+    assert sleeps(sleep) == [5, 10, 5, 10]
+
+
+@pytest.mark.asyncio
+async def test_backoff_resets_after_a_long_lived_connection():
+    client = make_client(reconnect_delay=5)
     streams = []
 
     async def process(response):
@@ -160,13 +204,28 @@ async def test_backoff_resets_after_a_successful_connection():
         if len(streams) == 2:
             client.is_running = False
 
-    client.is_running = True
-    with patch("aiohttp.ClientSession", return_value=session), \
-            patch.object(client, "_process_response", side_effect=process), \
-            patch("asyncio.sleep", new=AsyncMock()) as sleep:
-        await client._init_session()
+    with patch.object(SSEClient, "STABLE_CONNECTION_SECONDS", 0):
+        _, sleep = await run_session(client, [503, 503, None, None], process)
 
-    assert [c.args[0] for c in sleep.await_args_list] == [5, 10, 5]
+    assert sleeps(sleep) == [5, 10, 5]
+
+
+@pytest.mark.asyncio
+async def test_stream_closed_without_events_backs_off():
+    # A 200 that ends at once used to reconnect immediately, in a tight loop,
+    # and a bare 2xx used to reset the backoff.
+    client = make_client(reconnect_delay=5)
+    streams = []
+
+    async def process(response):
+        streams.append(response)
+        if len(streams) == 4:
+            client.is_running = False
+
+    calls, sleep = await run_session(client, [None, None, 503, None, None], process)
+
+    assert len(calls) == 5
+    assert sleeps(sleep) == [5, 10, 20, 40]
 
 
 def test_dead_thread_releases_is_running_so_connect_can_restart():
@@ -187,6 +246,41 @@ def test_dead_thread_releases_is_running_so_connect_can_restart():
         client._sse_thread.join(timeout=5)
 
     assert len(started) == 2
+
+
+def test_connect_registers_the_exit_handler_once():
+    client = make_client()
+
+    with patch.object(client, "_run_sse_channel"), \
+            patch("atexit.register") as register:
+        client.connect()
+        client.is_running = False  # the thread died
+        client.connect()
+
+    register.assert_called_once_with(client.disconnect)
+
+
+def test_exiting_thread_only_closes_its_own_loop():
+    client = make_client()
+    newer_loop = asyncio.new_event_loop()
+    crashes = []
+
+    async def replaced_by_a_newer_thread():
+        client._loop = newer_loop  # connect() started another thread meanwhile
+
+    previous_hook = threading.excepthook
+    threading.excepthook = crashes.append
+    try:
+        with patch.object(client, "_init_session", side_effect=replaced_by_a_newer_thread):
+            old = threading.Thread(target=client._run_sse_channel)
+            old.start()
+            old.join(timeout=5)
+        assert not newer_loop.is_closed()
+    finally:
+        threading.excepthook = previous_hook
+        newer_loop.close()
+
+    assert crashes == []
 
 
 def test_stale_thread_does_not_clear_a_newer_connection():
@@ -295,14 +389,15 @@ def test_thread_exits_cleanly_when_disconnect_stops_the_loop_mid_drain():
     client = make_client()
     draining = threading.Event()
     crashes = []
+    cancelled = []
 
     async def stubborn():
         draining.set()
-        while True:
-            try:
-                await asyncio.sleep(60)
-            except asyncio.CancelledError:
-                pass
+        try:
+            await asyncio.sleep(60)
+        except asyncio.CancelledError:
+            cancelled.append(True)
+            raise
 
     async def leave_a_task_behind():
         asyncio.get_running_loop().create_task(stubborn())
@@ -322,3 +417,5 @@ def test_thread_exits_cleanly_when_disconnect_stops_the_loop_mid_drain():
 
     assert not client._sse_thread.is_alive()
     assert crashes == []
+    # Leftover tasks are cancelled rather than destroyed while still pending.
+    assert cancelled == [True]
