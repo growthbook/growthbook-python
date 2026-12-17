@@ -1,10 +1,13 @@
 #!/usr/bin/env python
 
+import difflib
+import inspect
 import json
 import logging
 import threading
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -873,6 +876,63 @@ def features_from_dict(features_data: Optional[Dict[str, Any]]) -> Dict[str, "Fe
                 defaultValue=feature.get("defaultValue", None),
             )
     return out
+
+
+_FEATURE_FIELDS = ("defaultValue", "rules")
+# What a rule dict may hold: everything FeatureRule takes, plus the metadata
+# the API sends on rules, which evaluation doesn't use.
+_RULE_FIELDS = tuple(
+    p.name for p in inspect.signature(FeatureRule).parameters.values() if p.kind is p.POSITIONAL_OR_KEYWORD
+) + ("metadata",)
+_RULE_FIELD_SET = frozenset(_RULE_FIELDS)
+# (kind, field name) pairs already logged by warn_unknown_feature_fields
+_warned_unknown_fields: Set[Tuple[str, str]] = set()
+
+
+@lru_cache(maxsize=1024)
+def _closest_field(name: str, fields: Tuple[str, ...]) -> Optional[str]:
+    close = difflib.get_close_matches(name, fields, n=1)
+    return close[0] if close else None
+
+
+def warn_unknown_feature_fields(features_data: Optional[Dict[str, Any]]) -> None:
+    """Log the fields of the app's own feature definitions that will be
+    dropped. FeatureRule ignores what it doesn't know, so a misspelled
+    `condition` or `coverage` leaves a rule that applies to everyone. Features
+    may carry other fields, so there only near misses of `defaultValue` and
+    `rules` are reported.
+
+    Each field name is logged once per process: apps that build a client per
+    request call this every time, often with a payload cached from the API."""
+    found: Dict[Tuple[str, str], List[str]] = {}
+    for key, feature in (features_data or {}).items():
+        if not isinstance(feature, dict):
+            continue
+        for name in feature:
+            if name not in _FEATURE_FIELDS and isinstance(name, str) and _closest_field(name, _FEATURE_FIELDS):
+                found.setdefault(("field", name), []).append(key)
+        rules = feature.get("rules")
+        for rule in rules if isinstance(rules, list) else ():
+            if not isinstance(rule, dict) or _RULE_FIELD_SET.issuperset(rule):
+                continue
+            for name in rule:
+                if name not in _RULE_FIELD_SET and isinstance(name, str):
+                    keys = found.setdefault(("rule field", name), [])
+                    if keys[-1:] != [key]:
+                        keys.append(key)
+    for (kind, name), keys in found.items():
+        if (kind, name) in _warned_unknown_fields:
+            continue
+        _warned_unknown_fields.add((kind, name))
+        close = _closest_field(name, _FEATURE_FIELDS if kind == "field" else _RULE_FIELDS)
+        logger.warning(
+            'Unknown %s "%s" in feature "%s"%s is ignored.%s',
+            kind,
+            name,
+            keys[0],
+            " and %d more" % (len(keys) - 1) if len(keys) > 1 else "",
+            ' Did you mean "%s"?' % close if close else "",
+        )
 
 
 def features_to_dicts(features_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:

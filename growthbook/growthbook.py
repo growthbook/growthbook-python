@@ -43,6 +43,7 @@ from .common_types import (
     tracking_dedupe_key,
     tracking_user_context,
     validate_remote_eval_options,
+    warn_unknown_feature_fields,
 )
 
 from base64 import b64decode
@@ -1033,6 +1034,9 @@ class GrowthBook(object):
         # Re-entrant because _ingest_payload calls set_features while holding
         # it. Evals stay lock-free — they read the published snapshot.
         self._payload_lock = threading.RLock()
+        # Whether set_features checks its input for unknown fields. Only
+        # changed while holding _payload_lock (see _ingest_payload).
+        self._checks_feature_fields = True
         self._event_logger: Optional[EventLogger] = None
 
         # support plugins
@@ -1127,7 +1131,14 @@ class GrowthBook(object):
             if "contextualBandits" in data:
                 self._contextual_bandits = data["contextualBandits"]
             if "features" in data:
-                self.set_features(data["features"])
+                # Through set_features, which subclasses may override, but
+                # without its unknown-field check: a newer API may send
+                # fields this version drops.
+                self._checks_feature_fields = False
+                try:
+                    self.set_features(data["features"])
+                finally:
+                    self._checks_feature_fields = True
             elif "savedGroups" in data or "contextualBandits" in data:
                 self._publish_global_context()
 
@@ -1274,6 +1285,8 @@ class GrowthBook(object):
         self._is_updating_features = True
         try:
             with self._payload_lock:
+                if self._checks_feature_fields:
+                    warn_unknown_feature_fields(features)
                 self._features = {}
                 for key, feature in features.items():
                     if isinstance(feature, Feature):
