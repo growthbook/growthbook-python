@@ -83,5 +83,11 @@ typed_gb.set_attributes({"id": "1"})  # expect-error
 typed_gb.set_attributes({"id": "1", "plan": "pro", "extra": 1})  # expect-error
 typed_gb.get_attributes()["nope"]  # expect-error
 
+# UserContext takes any mapping of attributes, but still only a mapping, and
+# its other arguments are checked as before.
+UserContext(attributes="not-a-mapping")  # expect-error
+UserContext(atributes={"id": "1"})  # expect-error
+UserContext(groups=["a"])  # expect-error
+
 # Internal/third-party names no longer leak from the package root.
 from growthbook import PoolManager  # expect-error

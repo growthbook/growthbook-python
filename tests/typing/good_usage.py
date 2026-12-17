@@ -146,6 +146,8 @@ typed_gb.set_attributes(app_attrs)
 typed_gb.set_attributes({"id": "2", "plan": "free"})
 plan: Literal["free", "pro"] = typed_gb.get_attributes()["plan"]
 GrowthBook(attributes=app_attrs)
+UserContext(attributes=app_attrs)
+UserContext("https://example.com", app_attrs, {"group": "a"}, skip_all_experiments=True, remote_group_ids=["g"])
 
 
 class AppGrowthBook(GrowthBook[AppAttributes]):

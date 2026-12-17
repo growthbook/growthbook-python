@@ -577,6 +577,30 @@ class UserContext:
     # __gb_remoteGroupIds attribute, over any value the attributes set for it.
     remote_group_ids: Optional[List[str]] = None
 
+    def __post_init__(self) -> None:
+        # The field is a dict, but any mapping may be passed in (see __init__
+        # below). Checked inline: this runs for every evaluation's context.
+        attributes: Mapping[str, Any] = self.attributes
+        if not isinstance(attributes, dict):
+            self.attributes = attributes_dict(attributes)
+
+    if TYPE_CHECKING:
+        # What checkers see in place of the generated __init__, which this
+        # must mirror: the same parameters, except that attributes takes any
+        # mapping, so an app's TypedDict is accepted.
+        def __init__(
+            self,
+            url: str = "",
+            attributes: Mapping[str, Any] = ...,
+            groups: Dict[str, str] = ...,
+            forced_variations: Dict[str, Any] = ...,
+            forced_features: Dict[str, Any] = ...,
+            overrides: Dict[str, Any] = ...,
+            sticky_bucket_assignment_docs: Dict[str, Any] = ...,
+            skip_all_experiments: bool = False,
+            remote_group_ids: Optional[List[str]] = None,
+        ) -> None: ...
+
 
 class TrackingCallback(Protocol):
     """Callback invoked when a user is assigned to an experiment variation.

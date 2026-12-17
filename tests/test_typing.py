@@ -146,6 +146,51 @@ class TestRuntimeIntrospection:
         finally:
             gb.destroy()
 
+    def test_user_context_checker_signature_mirrors_its_fields(self):
+        # UserContext declares __init__ a second time, for checkers only, so
+        # that attributes can take any mapping. Nothing else may differ from
+        # the fields the real, generated __init__ is built from.
+        import ast
+        import inspect
+
+        from growthbook import common_types
+
+        module = ast.parse(inspect.getsource(common_types))
+        cls = next(n for n in module.body if isinstance(n, ast.ClassDef) and n.name == "UserContext")
+        fields = {
+            n.target.id: ast.unparse(n.annotation)
+            for n in cls.body
+            if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)
+        }
+        init = next(n for n in ast.walk(cls) if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+        declared = {a.arg: ast.unparse(a.annotation) for a in init.args.args[1:] if a.annotation}
+
+        assert list(declared) == list(fields)
+        assert declared.pop("attributes") == "Mapping[str, Any]"
+        assert fields.pop("attributes") == "Dict[str, Any]"
+        assert declared == fields
+
+    @pytest.mark.asyncio
+    async def test_user_context_evaluates_from_any_mapping(self):
+        from types import MappingProxyType
+
+        from growthbook import GrowthBookClient, UserContext
+
+        user = UserContext(attributes=MappingProxyType({"id": "1", "plan": "pro"}))
+        assert type(user.attributes) is dict
+        # A dict, which a TypedDict is, is kept as the same object
+        attributes = {"id": "1", "plan": "pro"}
+        assert UserContext(attributes=attributes).attributes is attributes
+
+        client = GrowthBookClient()
+        try:
+            await client.set_features(
+                {"limit": {"defaultValue": 1, "rules": [{"condition": {"plan": "pro"}, "force": 2}]}}
+            )
+            assert await client.get_feature_value("limit", 0, user) == 2
+        finally:
+            await client.close()
+
     def test_plugin_types_importable_from_root(self):
         from growthbook import GrowthBookPlugin, PluginLike  # noqa: F401
 
