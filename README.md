@@ -105,6 +105,34 @@ Regenerate the file whenever your feature list changes (e.g. as a CI step).
 Features whose type can't be inferred (no `defaultValue` and no typed rules)
 are listed in a warning at generation time and fall back to `Any`.
 
+### Strict typing (attributes)
+
+Attribute types are written by hand, as a `TypedDict`. Pass it as a type
+argument to `GrowthBook`, or to the generated `TypedGrowthBook`, and
+`set_attributes` / `get_attributes` are checked against it:
+
+```python
+from typing import Literal, TypedDict
+
+class AppAttributes(TypedDict):
+    id: str
+    plan: Literal["free", "pro"]
+
+gb = TypedGrowthBook[AppAttributes](attributes={"id": "1", "plan": "pro"})
+
+gb.set_attributes({"id": "1", "plan": "premium"})  # checker error: not "free" or "pro"
+gb.set_attributes({"id": "1"})                     # checker error: missing "plan"
+gb.get_attributes()["plan"]                        # Literal["free", "pro"]
+```
+
+The constructor's `attributes` are not checked against the type argument;
+annotate the dict you pass (`attrs: AppAttributes = {...}`) to check it. The
+async client takes attributes per call: `UserContext(attributes=attrs)` accepts
+the same annotated dict.
+
+Without a type argument, attributes are a plain `Dict[str, Any]` as before.
+The type argument needs mypy 1.9 or newer, or pyright.
+
 ## Quick Usage
 
 ```python

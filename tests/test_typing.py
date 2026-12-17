@@ -51,13 +51,13 @@ def mypy_error_lines(*paths: str, cwd: str = REPO_ROOT) -> Dict[str, Set[int]]:
     return errors
 
 
-def pyright_error_lines(*paths: str) -> Dict[str, Set[int]]:
+def pyright_error_lines(*paths: str, cwd: str = REPO_ROOT) -> Dict[str, Set[int]]:
     assert PYRIGHT is not None
     result = subprocess.run(
         [PYRIGHT, "--outputjson", *paths],
         capture_output=True,
         text=True,
-        cwd=REPO_ROOT,
+        cwd=cwd,
     )
     errors: Dict[str, Set[int]] = {}
     for diag in json.loads(result.stdout)["generalDiagnostics"]:
@@ -253,6 +253,47 @@ class TestGeneratedClientTyping:
         )
         errors = mypy_error_lines(str(snippet))
         assert errors.get("typed_usage.py", set()) == tagged_lines(str(snippet))
+
+    @pytest.mark.parametrize("checker", CHECKERS)
+    def test_typed_client_takes_an_attributes_type(self, generated_dir, checker):
+        # Typed feature keys and typed attributes on one client
+        snippet = generated_dir / "typed_attributes_usage.py"
+        snippet.write_text(
+            "from typing import Any, Dict, Literal, TypedDict\n"
+            "\n"
+            "from growthbook_features import TypedGrowthBook\n"
+            "\n"
+            "\n"
+            "class AppAttributes(TypedDict):\n"
+            "    id: str\n"
+            "    plan: Literal['free', 'pro']\n"
+            "\n"
+            "\n"
+            "app = TypedGrowthBook[AppAttributes](attributes={'id': '1', 'plan': 'pro'})\n"
+            "app.set_attributes({'id': '1', 'plan': 'free'})\n"
+            "plan: Literal['free', 'pro'] = app.get_attributes()['plan']\n"
+            "on: bool = app.is_on('dark_mode')\n"
+            "app.set_attributes({'id': '1', 'plan': 'premium'})  " + EXPECT_TAG + "\n"
+            "app.set_attributes({'id': '1'})  " + EXPECT_TAG + "\n"
+            "app.get_attributes()['nope']  " + EXPECT_TAG + "\n"
+            "app.is_on('buton_color')  " + EXPECT_TAG + "\n"
+            "\n"
+            "# Without a type argument, attributes are a plain dict as before\n"
+            "loose = TypedGrowthBook(attributes={'id': '1'})\n"
+            "loose.set_attributes({'id': 1, 'tags': ['a']})\n"
+            "attrs: Dict[str, Any] = loose.get_attributes()\n"
+            "loose.is_on('buton_color')  " + EXPECT_TAG + "\n",
+            encoding="utf-8",
+        )
+        if checker == "mypy":
+            errors = mypy_error_lines(str(snippet))
+        else:
+            # pyright resolves growthbook_features from its project directory
+            (generated_dir / "pyrightconfig.json").write_text(
+                json.dumps({"extraPaths": [REPO_ROOT]}), encoding="utf-8"
+            )
+            errors = pyright_error_lines(str(snippet), cwd=str(generated_dir))
+        assert errors.get("typed_attributes_usage.py", set()) == tagged_lines(str(snippet))
 
     def test_typed_async_client_strictness(self, generated_dir):
         # Also guards the generated `# type: ignore[override]` lines against
