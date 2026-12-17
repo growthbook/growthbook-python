@@ -13,6 +13,7 @@ from typing import (
     Dict,
     Generic,
     List,
+    Mapping,
     NoReturn,
     Optional,
     Protocol,
@@ -21,6 +22,7 @@ from typing import (
     Union,
     Set,
     Tuple,
+    cast,
 )
 from enum import Enum
 from abc import ABC, abstractmethod
@@ -631,6 +633,16 @@ AsyncFeatureUsageCallback = Callable[
 AsyncEventLogger = Callable[
     [str, Dict[str, Any], UserContext], Union[None, Awaitable[None]]
 ]
+
+
+def attributes_dict(attributes: Mapping[str, Any]) -> Dict[str, Any]:
+    """Attributes as the dict that evaluation reads. A dict, which is what a
+    TypedDict is, comes back as is, so the caller's later changes to it still
+    apply. Any other mapping is copied: targeting conditions don't match
+    against one."""
+    if isinstance(attributes, dict) or not isinstance(attributes, Mapping):
+        return cast(Dict[str, Any], attributes)
+    return dict(attributes)
 
 
 def snapshot_attributes(attributes: Dict[str, Any]) -> Dict[str, Any]:

@@ -3,7 +3,7 @@
 This file is checked by tests/test_typing.py (and the pyright CI step). If a
 change to the SDK makes any line here error, the public typing contract broke.
 """
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Literal, Optional, TypedDict
 
 from growthbook import (
     ContextualBanditAssignment,
@@ -131,3 +131,51 @@ gb.set_attributes({"id": "2", "beta": True})
 attrs: Dict[str, Any] = gb.get_attributes()
 unsubscribe = gb.subscribe(lambda experiment, result: None)
 unsubscribe()
+
+
+# Typed attributes: the app's own TypedDict parameterizes the sync client, and
+# is accepted wherever attributes are passed in.
+class AppAttributes(TypedDict):
+    id: str
+    plan: Literal["free", "pro"]
+
+
+app_attrs: AppAttributes = {"id": "1", "plan": "pro"}
+typed_gb = GrowthBook[AppAttributes](attributes=app_attrs)
+typed_gb.set_attributes(app_attrs)
+typed_gb.set_attributes({"id": "2", "plan": "free"})
+plan: Literal["free", "pro"] = typed_gb.get_attributes()["plan"]
+GrowthBook(attributes=app_attrs)
+
+
+class AppGrowthBook(GrowthBook[AppAttributes]):
+    pass
+
+
+AppGrowthBook(attributes=app_attrs).set_attributes({"id": "3", "plan": "pro"})
+
+
+# A typed client is annotated with its type argument. A bare GrowthBook
+# annotation means GrowthBook[Dict[str, Any]], which a typed client is not.
+def plan_of(g: GrowthBook[AppAttributes]) -> str:
+    return g.get_attributes()["plan"]
+
+
+plan_of(typed_gb)
+plan_of(AppGrowthBook())
+GrowthBook[AppAttributes](plugins=[lambda instance: None])
+
+# Without a type argument nothing is narrowed: the first attributes passed in
+# don't constrain later ones, and annotations need no type argument.
+loose = GrowthBook(attributes={"id": "1"})
+loose.set_attributes({"id": 1, "age": 5, "tags": ["a"]})
+loose.get_attributes()["age"] = 6
+
+
+def takes_any_growthbook(g: GrowthBook) -> Dict[str, Any]:
+    g.set_attributes({"anything": True})
+    return g.get_attributes()
+
+
+loose_ctx = UserContext(attributes={"id": "1"})
+loose_ctx.attributes["age"] = 5

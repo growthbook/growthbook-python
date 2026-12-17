@@ -101,6 +101,51 @@ class TestRuntimeIntrospection:
         hints = typing.get_type_hints(Options)
         assert "tracking_plugins" in hints
 
+    def test_growthbook_takes_a_type_argument_at_runtime(self):
+        # GrowthBook[AppAttributes] is only for checkers: the client it builds
+        # is an ordinary GrowthBook holding the attributes it was given.
+        from typing import TypedDict
+
+        from growthbook import GrowthBook
+
+        class AppAttributes(TypedDict):
+            id: str
+            plan: str
+
+        attributes: AppAttributes = {"id": "1", "plan": "pro"}
+        gb = GrowthBook[AppAttributes](
+            attributes=attributes,
+            features={"limit": {"defaultValue": 1, "rules": [{"condition": {"plan": "pro"}, "force": 2}]}},
+        )
+        try:
+            assert type(gb) is GrowthBook
+            assert gb.get_attributes() is attributes
+            assert gb.get_feature_value("limit", 0) == 2
+            gb.set_attributes({"id": "1", "plan": "free"})
+            assert gb.get_feature_value("limit", 0) == 1
+        finally:
+            gb.destroy()
+
+    def test_growthbook_evaluates_from_any_mapping(self):
+        # Evaluation reads dicts only, so the Mapping the signatures accept is
+        # copied into one when it isn't a dict already.
+        from types import MappingProxyType
+
+        from growthbook import GrowthBook
+
+        gb = GrowthBook(
+            attributes=MappingProxyType({"id": "1", "plan": "pro"}),
+            features={"limit": {"defaultValue": 1, "rules": [{"condition": {"plan": "pro"}, "force": 2}]}},
+        )
+        try:
+            assert gb.get_feature_value("limit", 0) == 2
+            gb.set_attributes(MappingProxyType({"id": "1", "plan": "free"}))
+            assert gb.get_feature_value("limit", 0) == 1
+            gb.set_attributes(MappingProxyType({"id": "1", "plan": "pro"}))
+            assert gb.get_feature_value("limit", 0) == 2
+        finally:
+            gb.destroy()
+
     def test_plugin_types_importable_from_root(self):
         from growthbook import GrowthBookPlugin, PluginLike  # noqa: F401
 
