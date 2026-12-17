@@ -43,7 +43,7 @@ from .common_types import (
     tracking_dedupe_key,
     tracking_user_context,
     validate_remote_eval_options,
-    warn_unknown_feature_fields,
+    check_feature_fields,
 )
 
 from base64 import b64decode
@@ -962,6 +962,10 @@ class GrowthBook(object):
         # The hash version for rollouts and experiments that don't set their
         # own hashVersion (see Options.default_hash_version).
         default_hash_version: int = 1,
+        # Raise a ValueError, instead of logging a warning, when `features` or
+        # a later set_features has fields the SDK would drop (see
+        # Options.strict_features).
+        strict_features: bool = False,
     ) -> None:
         remote_eval = remote_eval or remoteEval
         self._remote_group_ids = remote_group_ids if remote_group_ids is not None else remoteGroupIds
@@ -1037,6 +1041,7 @@ class GrowthBook(object):
         # Whether set_features checks its input for unknown fields. Only
         # changed while holding _payload_lock (see _ingest_payload).
         self._checks_feature_fields = True
+        self._strict_features = strict_features
         self._event_logger: Optional[EventLogger] = None
 
         # support plugins
@@ -1286,7 +1291,7 @@ class GrowthBook(object):
         try:
             with self._payload_lock:
                 if self._checks_feature_fields:
-                    warn_unknown_feature_fields(features)
+                    check_feature_fields(features, self._strict_features)
                 self._features = {}
                 for key, feature in features.items():
                     if isinstance(feature, Feature):

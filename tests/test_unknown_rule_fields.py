@@ -188,8 +188,8 @@ def test_a_field_name_is_logged_once_per_process(caplog):
 
 def test_odd_input_is_left_to_the_existing_code_paths(caplog):
     # Not this check's job: it must not raise before the SDK handles them
-    common_types.warn_unknown_feature_fields(None)
-    common_types.warn_unknown_feature_fields({"f": {1: "x", "rules": "nope"}, "g": {"rules": [None, 5, {2: 3}]}})
+    common_types.check_feature_fields(None)
+    common_types.check_feature_fields({"f": {1: "x", "rules": "nope"}, "g": {"rules": [None, 5, {2: 3}]}})
     assert warnings(caplog) == []
 
 
@@ -204,3 +204,91 @@ def test_sync_set_features_warns_again_after_a_payload_was_ingested(caplog):
         assert len(warnings(caplog)) == 1
     finally:
         gb.destroy()
+
+
+# --- strict_features: raise instead of logging ------------------------------
+
+STRICT_ERROR = 'Unknown rule field "conditon" in feature "f". Did you mean "condition"?'
+
+
+def test_sync_strict_constructor_raises(caplog):
+    with pytest.raises(ValueError) as error:
+        GrowthBook(features=misspelled(), strict_features=True)
+    assert str(error.value) == STRICT_ERROR
+    assert warnings(caplog) == []
+
+
+def test_sync_strict_set_features_raises_and_keeps_the_previous_features():
+    gb = GrowthBook(attributes={"id": "1"}, features={"f": {"defaultValue": 5}}, strict_features=True)
+    try:
+        # Every call raises: unlike the warning, this is not once per process
+        for _ in range(2):
+            with pytest.raises(ValueError):
+                gb.set_features(misspelled())
+        assert gb.get_feature_value("f", 0) == 5
+        gb.set_features({"f": {"defaultValue": 6}})
+        assert gb.get_feature_value("f", 0) == 6
+    finally:
+        gb.destroy()
+
+
+@pytest.mark.asyncio
+async def test_async_strict_payload_option_raises():
+    with pytest.raises(ValueError) as error:
+        GrowthBookClient(Options(payload={"features": misspelled()}, strict_features=True))
+    assert str(error.value) == STRICT_ERROR
+
+
+@pytest.mark.asyncio
+async def test_async_strict_set_features_raises_and_keeps_the_previous_features():
+    client = GrowthBookClient(Options(payload={"features": {"f": {"defaultValue": 5}}}, strict_features=True))
+    try:
+        with pytest.raises(ValueError):
+            await client.set_features(misspelled())
+        assert await client.get_feature_value("f", 0, UserContext(attributes={"id": "1"})) == 5
+    finally:
+        await client.close()
+
+
+def test_strict_reports_every_unknown_field():
+    features = {
+        "a": {"defaultvalue": 1, "rules": [{"conditon": {}, "force": 2}]},
+        "b": {"defaultValue": 1, "rules": [{"conditon": {}, "rollout": 0.5, "force": 2}]},
+    }
+    with pytest.raises(ValueError) as error:
+        GrowthBook(features=features, strict_features=True)
+    assert str(error.value).split("\n") == [
+        'Unknown field "defaultvalue" in feature "a". Did you mean "defaultValue"?',
+        'Unknown rule field "conditon" in feature "a" and 1 more. Did you mean "condition"?',
+        'Unknown rule field "rollout" in feature "b".',
+    ]
+
+
+def test_sync_strict_leaves_fetched_features_and_set_payload_alone(mocker):
+    feature_repo.clear_cache()
+    mocker.patch.object(feature_repo, "_get", return_value=MockHttpResp({"features": misspelled()}))
+    gb = GrowthBook(
+        attributes={"id": "1"}, client_key="sdk-strict", api_host="https://example.test", strict_features=True
+    )
+    try:
+        gb.load_features()
+        assert gb.get_feature_value("f", 0) == 2
+        gb.set_payload({"features": misspelled()})
+    finally:
+        gb.destroy()
+        feature_repo.clear_cache()
+
+
+@pytest.mark.asyncio
+async def test_async_strict_leaves_fetched_features_and_set_payload_alone():
+    with patch(FETCH, new_callable=AsyncMock, return_value={"features": misspelled()}), \
+            patch(REFRESH, new_callable=AsyncMock):
+        client = GrowthBookClient(
+            Options(client_key="sdk-abc", api_host="https://example.test", strict_features=True)
+        )
+        try:
+            assert await client.initialize() is True
+            await client.set_payload({"features": misspelled()})
+            assert await client.get_feature_value("f", 0, UserContext(attributes={"id": "1"})) == 2
+        finally:
+            await client.close()

@@ -814,6 +814,11 @@ class Options:
     # skips its blocking first fetch and background refresh replaces the
     # payload once the API responds. Like the payload of JS init/initSync.
     payload: Optional[Dict[str, Any]] = None
+    # Raise a ValueError, instead of logging a warning, when features passed in
+    # by the app (payload above, or set_features) have fields the SDK would
+    # drop, such as a misspelled `condition`. Fetched features are never
+    # checked.
+    strict_features: bool = False
 
 
 @dataclass
@@ -885,7 +890,7 @@ _RULE_FIELDS = tuple(
     p.name for p in inspect.signature(FeatureRule).parameters.values() if p.kind is p.POSITIONAL_OR_KEYWORD
 ) + ("metadata",)
 _RULE_FIELD_SET = frozenset(_RULE_FIELDS)
-# (kind, field name) pairs already logged by warn_unknown_feature_fields
+# (kind, field name) pairs already logged by check_feature_fields
 _warned_unknown_fields: Set[Tuple[str, str]] = set()
 
 
@@ -895,15 +900,16 @@ def _closest_field(name: str, fields: Tuple[str, ...]) -> Optional[str]:
     return close[0] if close else None
 
 
-def warn_unknown_feature_fields(features_data: Optional[Dict[str, Any]]) -> None:
-    """Log the fields of the app's own feature definitions that will be
+def check_feature_fields(features_data: Optional[Dict[str, Any]], strict: bool = False) -> None:
+    """Report the fields of the app's own feature definitions that will be
     dropped. FeatureRule ignores what it doesn't know, so a misspelled
     `condition` or `coverage` leaves a rule that applies to everyone. Features
     may carry other fields, so there only near misses of `defaultValue` and
     `rules` are reported.
 
-    Each field name is logged once per process: apps that build a client per
-    request call this every time, often with a payload cached from the API."""
+    They are logged, each field name once per process: apps that build a
+    client per request call this every time, often with a payload cached from
+    the API. With `strict` they raise a ValueError instead, every time."""
     found: Dict[Tuple[str, str], List[str]] = {}
     for key, feature in (features_data or {}).items():
         if not isinstance(feature, dict):
@@ -920,19 +926,26 @@ def warn_unknown_feature_fields(features_data: Optional[Dict[str, Any]]) -> None
                     keys = found.setdefault(("rule field", name), [])
                     if keys[-1:] != [key]:
                         keys.append(key)
-    for (kind, name), keys in found.items():
-        if (kind, name) in _warned_unknown_fields:
-            continue
-        _warned_unknown_fields.add((kind, name))
+
+    def describe(kind: str, name: str, keys: List[str], ending: str) -> str:
         close = _closest_field(name, _FEATURE_FIELDS if kind == "field" else _RULE_FIELDS)
-        logger.warning(
-            'Unknown %s "%s" in feature "%s"%s is ignored.%s',
+        return 'Unknown %s "%s" in feature "%s"%s%s%s' % (
             kind,
             name,
             keys[0],
             " and %d more" % (len(keys) - 1) if len(keys) > 1 else "",
+            ending,
             ' Did you mean "%s"?' % close if close else "",
         )
+
+    if strict:
+        if found:
+            raise ValueError("\n".join(describe(kind, name, keys, ".") for (kind, name), keys in found.items()))
+        return
+    for (kind, name), keys in found.items():
+        if (kind, name) not in _warned_unknown_fields:
+            _warned_unknown_fields.add((kind, name))
+            logger.warning(describe(kind, name, keys, " is ignored."))
 
 
 def features_to_dicts(features_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:

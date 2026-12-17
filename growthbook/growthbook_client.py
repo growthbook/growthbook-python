@@ -52,7 +52,7 @@ from .common_types import (
     tracking_dedupe_key,
     tracking_user_context,
     validate_remote_eval_options,
-    warn_unknown_feature_fields,
+    check_feature_fields,
 )
 
 logger = logging.getLogger("growthbook.growthbook_client")
@@ -738,7 +738,7 @@ class GrowthBookClient:
         if self.options.payload is not None:
             preset = self._decrypt_payload(self.options.payload)
             if preset is not None:
-                warn_unknown_feature_fields(preset.get("features"))
+                check_feature_fields(preset.get("features"), self.options.strict_features)
                 # No lock: nothing else can reach the client yet
                 self._apply_payload(preset)
 
@@ -890,7 +890,7 @@ class GrowthBookClient:
             logger.exception("Error in event logger: %s", e)
 
     async def set_features(self, features: Dict[str, Any]) -> None:
-        warn_unknown_feature_fields(features)
+        check_feature_fields(features, self.options.strict_features)
         await self._feature_update_callback({"features": features})
 
     async def set_payload(self, payload: Dict[str, Any]) -> None:
