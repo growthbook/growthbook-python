@@ -102,7 +102,7 @@ class TestRequestContextPlugin(unittest.TestCase):
         request = MockDjangoRequest()
         request.GET['utm_source'] = ['facebook', 'google']
         request.GET['utm_medium'] = ['']
-        original = dict(request.GET)
+        original = {key: values[:] for key, values in dict(request.GET).items()}
         plugin = request_context_plugin(request_extractor=lambda: request)
         gb = GrowthBook(
             features={
