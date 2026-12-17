@@ -1162,6 +1162,8 @@ class GrowthBook(object):
         Without it, an immediate `load_features()` after such a signal
         would just return the stale cached payload — defeating the
         invalidation."""
+        if self._has_only_preset_features():
+            return
         payload = self._remote_eval_payload() if self._remoteEval else None
         response = feature_repo.load_features(
             self._api_host,
@@ -1177,6 +1179,8 @@ class GrowthBook(object):
             self._ingest_payload(response)
 
     async def load_features_async(self, force_refresh: bool = False) -> None:
+        if self._has_only_preset_features():
+            return
         if not self._client_key:
             raise ValueError("Must specify `client_key` to refresh features")
 
@@ -1194,6 +1198,11 @@ class GrowthBook(object):
 
         if features is not None:
             self._ingest_payload(features)
+
+    def _has_only_preset_features(self) -> bool:
+        """Features were passed in and there is no client_key to fetch with,
+        so loading features has nothing to do (and nothing to raise about)."""
+        return not self._client_key and bool(self._features)
 
     def _features_event_handler(self, features: str) -> None:
         decoded = json.loads(features)

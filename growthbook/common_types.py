@@ -805,6 +805,12 @@ class Options:
     # their own hashVersion. Version 1 is slightly biased; changing this
     # reassigns the users of those rollouts and experiments.
     default_hash_version: int = 1
+    # An SDK payload ({"features": ..., "savedGroups": ...}) to evaluate from
+    # as soon as the client is constructed, e.g. a JSON file kept in the app.
+    # Without a client_key nothing is ever fetched. With one, initialize()
+    # skips its blocking first fetch and background refresh replaces the
+    # payload once the API responds. Like the payload of JS init/initSync.
+    payload: Optional[Dict[str, Any]] = None
 
 
 @dataclass

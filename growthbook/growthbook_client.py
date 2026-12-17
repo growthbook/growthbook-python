@@ -733,7 +733,13 @@ class GrowthBookClient:
         # together with _global_context.
         self._payload: Dict[str, Any] = {}
         self._context_lock = asyncio.Lock()
-        
+
+        if self.options.payload is not None:
+            preset = self._decrypt_payload(self.options.payload)
+            if preset is not None:
+                # No lock: nothing else can reach the client yet
+                self._apply_payload(preset)
+
         # Initialize plugins
         self._initialize_plugins()
 
@@ -890,14 +896,17 @@ class GrowthBookClient:
         Mirrors the JS SDK's setPayload: only the sections present in the
         payload are overwritten, and encrypted sections are decrypted with
         the configured decryption_key."""
-        # decrypt_payload_sections is stateless, so the module singleton is a
-        # safe stand-in when set_payload is called before initialize().
-        repo: FeatureRepository = self._features_repository or feature_repo
-        data = repo.decrypt_payload_sections(
-            payload, self.options.decryption_key or ""
-        )
+        data = self._decrypt_payload(payload)
         if data is not None:
             await self._feature_update_callback(data)
+
+    def _decrypt_payload(self, payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        # decrypt_payload_sections is stateless, so the module singleton is a
+        # safe stand-in when there is no repository (no client_key).
+        repo: FeatureRepository = self._features_repository or feature_repo
+        return repo.decrypt_payload_sections(
+            payload, self.options.decryption_key or ""
+        )
         
     
     async def _refresh_sticky_buckets(self, attributes: Dict[str, Any]) -> Dict[str, Any]:
@@ -1117,6 +1126,10 @@ class GrowthBookClient:
     async def initialize(self) -> bool:
         """Initialize client with features and start refresh"""
         if not self._features_repository:
+            if self._global_context is not None:
+                # No client_key to fetch with, and features were passed in
+                # (Options.payload, set_features or set_payload)
+                return True
             logger.error("No features repository available")
             return False
 
@@ -1143,19 +1156,21 @@ class GrowthBookClient:
                     )
                 return True
 
-            # Initial feature load
-            initial_features = await self._features_repository.load_features_async(
-                self.options.api_host or "https://cdn.growthbook.io",
-                self.options.client_key or "",
-                self.options.decryption_key or "",
-                self.options.cache_ttl
-            )
-            if not initial_features:
-                logger.error("Failed to load initial features")
-                return False
+            # Initial feature load. Options.payload stands in for it, as the
+            # payload of JS init() does; the refresh started below replaces it.
+            if self.options.payload is None or self._global_context is None:
+                initial_features = await self._features_repository.load_features_async(
+                    self.options.api_host or "https://cdn.growthbook.io",
+                    self.options.client_key or "",
+                    self.options.decryption_key or "",
+                    self.options.cache_ttl
+                )
+                if not initial_features:
+                    logger.error("Failed to load initial features")
+                    return False
 
-            # Create global context with initial features
-            await self._feature_update_callback(initial_features)
+                # Create global context with initial features
+                await self._feature_update_callback(initial_features)
 
             # Set up callback for future updates
             self._features_repository.add_callback(self._feature_update_callback)
@@ -1207,37 +1222,42 @@ class GrowthBookClient:
             return
 
         async with self._context_lock:  # serializes concurrent updaters only
-            prev = self._global_context
-            # Mirror JS setPayload: sections absent from the update carry
-            # over from the previous snapshot, so a partial update (e.g.
-            # set_features) doesn't silently wipe savedGroups or
-            # contextualBandits. Full refreshes carry all three keys.
-            features = (
-                features_from_dict(features_data["features"])
-                if "features" in features_data
-                else (prev.features if prev else {})
-            )
-            saved_groups = features_data.get(
-                "savedGroups", prev.saved_groups if prev else {}
-            )
-            contextual_bandits = features_data.get(
-                "contextualBandits", prev.contextual_bandits if prev else {}
-            )
+            self._apply_payload(features_data)
 
-            # Build a NEW immutable snapshot and swap the reference atomically
-            # (single assignment). In-flight evaluations captured the previous
-            # snapshot and finish against it; new evaluations see this one.
-            # This is what lets evaluations run without any lock.
-            self._global_context = GlobalContext(
-                options=self.options, features=features, saved_groups=saved_groups,
-                contextual_bandits=contextual_bandits
-            )
-            # Plain dicts, so reduce_payload sends Feature objects passed to
-            # set_features like the dicts they stand for
-            payload = {**self._payload, **features_data}
-            if "features" in features_data:
-                payload["features"] = features_to_dicts(features_data["features"])
-            self._payload = payload
+    def _apply_payload(self, features_data: Dict[str, Any]) -> None:
+        """Swap in the global context for a decrypted payload. Concurrent
+        updaters must hold _context_lock."""
+        prev = self._global_context
+        # Mirror JS setPayload: sections absent from the update carry
+        # over from the previous snapshot, so a partial update (e.g.
+        # set_features) doesn't silently wipe savedGroups or
+        # contextualBandits. Full refreshes carry all three keys.
+        features = (
+            features_from_dict(features_data["features"])
+            if "features" in features_data
+            else (prev.features if prev else {})
+        )
+        saved_groups = features_data.get(
+            "savedGroups", prev.saved_groups if prev else {}
+        )
+        contextual_bandits = features_data.get(
+            "contextualBandits", prev.contextual_bandits if prev else {}
+        )
+
+        # Build a NEW immutable snapshot and swap the reference atomically
+        # (single assignment). In-flight evaluations captured the previous
+        # snapshot and finish against it; new evaluations see this one.
+        # This is what lets evaluations run without any lock.
+        self._global_context = GlobalContext(
+            options=self.options, features=features, saved_groups=saved_groups,
+            contextual_bandits=contextual_bandits
+        )
+        # Plain dicts, so reduce_payload sends Feature objects passed to
+        # set_features like the dicts they stand for
+        payload = {**self._payload, **features_data}
+        if "features" in features_data:
+            payload["features"] = features_to_dicts(features_data["features"])
+        self._payload = payload
 
     def reduce_payload(
         self,
