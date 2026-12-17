@@ -957,6 +957,10 @@ class GrowthBook(object):
         # set_remote_group_ids).
         remote_group_ids: Optional[List[str]] = None,
         remoteGroupIds: Optional[List[str]] = None,
+        # After remoteGroupIds so every earlier positional index is preserved.
+        # The hash version for rollouts and experiments that don't set their
+        # own hashVersion (see Options.default_hash_version).
+        default_hash_version: int = 1,
     ) -> None:
         remote_eval = remote_eval or remoteEval
         self._remote_group_ids = remote_group_ids if remote_group_ids is not None else remoteGroupIds
@@ -1045,7 +1049,8 @@ class GrowthBook(object):
                 sticky_bucket_service=self.sticky_bucket_service,
                 sticky_bucket_identifier_attributes=self.sticky_bucket_identifier_attributes,
                 enabled=self._enabled,
-                qa_mode=self._qaMode
+                qa_mode=self._qaMode,
+                default_hash_version=default_hash_version,
             ),
             features={},
             saved_groups=self._saved_groups,

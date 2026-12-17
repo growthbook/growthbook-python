@@ -142,7 +142,8 @@ class Experiment(Generic[T]):
         self.namespace = namespace
         self.force = force
         self.hashAttribute = hashAttribute
-        self.hashVersion = hashVersion or 1
+        # None when unset, so Options.default_hash_version applies at evaluation.
+        self.hashVersion = hashVersion
         self.ranges = ranges
         self.meta = meta
         self.filters = filters
@@ -413,7 +414,8 @@ class FeatureRule(object):
         self.force = None if force is _NO_FORCE else force
         self.hashAttribute = hashAttribute
         self.fallbackAttribute = fallbackAttribute
-        self.hashVersion = hashVersion or 1
+        # None when unset, so Options.default_hash_version applies at evaluation.
+        self.hashVersion = hashVersion
         self.range = range
         self.ranges = ranges
         self.meta = meta
@@ -799,6 +801,10 @@ class Options:
     # sticky_bucket_cache_size. Non-positive values disable caching.
     sticky_bucket_cache_ttl: float = 0
     sticky_bucket_cache_size: int = 1000
+    # The hash version for percentage rollouts and experiments that don't set
+    # their own hashVersion. Version 1 is slightly biased; changing this
+    # reassigns the users of those rollouts and experiments.
+    default_hash_version: int = 1
 
 
 @dataclass
