@@ -265,10 +265,10 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
             # Past max_age — evict and fall through to a synchronous refetch.
             self._remote_eval_cache.pop(cache_key, None)
 
-        # Foreground POST (or join an existing inflight one).
+        # Shield the shared response from any individual waiter's cancellation.
         existing = self._remote_eval_inflight.get(cache_key)
         if existing is not None:
-            return await existing
+            return await asyncio.shield(existing)
         return await self._post_and_cache(
             api_host, client_key, payload, cache_key, effective_stale_ttl
         )
@@ -298,7 +298,7 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         # Re-check inflight: a concurrent caller might have raced us.
         existing = self._remote_eval_inflight.get(cache_key)
         if existing is not None:
-            return await existing
+            return await asyncio.shield(existing)
 
         inflight: "asyncio.Future[Optional[Dict[str, Any]]]" = asyncio.Future()
         self._remote_eval_inflight[cache_key] = inflight
