@@ -116,7 +116,8 @@ class GrowthBookPlugin(ABC):
         try:
             return func(*args, **kwargs)
         except Exception as e:
-            self.logger.error(f"Error in {func.__name__}: {e}")
+            callback_name = getattr(func, "__name__", type(func).__name__)
+            self.logger.error("Error in %s: %s", callback_name, e)
             return None
 
 
