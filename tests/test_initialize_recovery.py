@@ -219,3 +219,12 @@ async def test_successful_initial_load_does_not_start_retry(sse_patches):
             assert repo._initial_load_task is None
         finally:
             await client.close()
+
+def test_backoff_delay_stays_capped_after_many_attempts():
+    from growthbook.growthbook_client import BackoffStrategy
+
+    backoff = BackoffStrategy(initial_delay=1.0, max_delay=60.0, jitter=0.1)
+    for _ in range(5000):  # 2.0 ** 1024 used to raise OverflowError
+        delay = backoff.next_delay()
+    assert 1.0 <= delay <= 66.0
+

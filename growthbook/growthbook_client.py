@@ -100,14 +100,16 @@ class BackoffStrategy:
 
     def next_delay(self) -> float:
         """Calculate next delay with jitter"""
-        delay = min(
-            self.current_delay * (self.multiplier ** self.attempt), 
-            self.max_delay
-        )
+        uncapped = self.current_delay * (self.multiplier ** self.attempt)
+        delay = min(uncapped, self.max_delay)
+        # Stop growing the exponent once the cap is reached: on a long outage
+        # `multiplier ** attempt` would otherwise overflow (OverflowError at
+        # attempt 1024 with the default multiplier).
+        if uncapped < self.max_delay:
+            self.attempt += 1
         # Add random jitter
         jitter_amount = delay * self.jitter
         delay = delay + (random.random() * 2 - 1) * jitter_amount
-        self.attempt += 1
         return max(delay, self.initial_delay)
 
     def reset(self) -> None:
