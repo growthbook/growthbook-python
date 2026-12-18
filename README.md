@@ -394,6 +394,50 @@ gb = GrowthBook(
 
 Note: When doing this, you do not need to specify your `api_host` or `client_key` and you don't need to call `gb.load_features()`.
 
+### Local Feature Definitions (No Account)
+
+The same works with features you write yourself, so you can try GrowthBook with no account and no network. Keep them in a JSON file in the SDK payload format:
+
+```json
+{
+  "features": {
+    "upload-limit-mb": {
+      "defaultValue": 10,
+      "rules": [{ "condition": { "plan": "pro" }, "force": 100 }]
+    },
+    "new-checkout": {
+      "defaultValue": false,
+      "rules": [{ "force": true, "coverage": 0.2, "hashAttribute": "id" }]
+    }
+  }
+}
+```
+
+```python
+import json
+from growthbook import GrowthBook, GrowthBookClient, Options, UserContext
+
+payload = json.load(open("flags.json"))
+
+# Sync client
+gb = GrowthBook(
+  attributes = {"id": "u-9", "plan": "pro"},
+  features = payload["features"],
+  default_hash_version = 2,
+  strict_features = True
+)
+gb.get_feature_value("upload-limit-mb", 10)  # 100
+
+# Async client
+client = GrowthBookClient(Options(payload=payload, default_hash_version=2, strict_features=True))
+await client.initialize()  # True; nothing is fetched without a client_key
+await client.is_on("new-checkout", UserContext(attributes={"id": "u-9"}))
+```
+
+- `default_hash_version=2` uses the current hashing algorithm for percentage rollouts and experiments that don't set their own `hashVersion`. The default, `1`, is slightly biased and kept for backwards compatibility. Changing it reassigns the users of those rollouts and experiments.
+- Fields the SDK doesn't know, such as a misspelled `condition`, are dropped, which can leave a rule that applies to everyone. They are logged as a warning; with `strict_features=True` they raise a `ValueError` instead. Features fetched from the GrowthBook API are never checked.
+- With a `client_key` as well, the async client serves `payload` immediately and replaces it once the API responds.
+
 ### Saved group references
 
 Both `GrowthBook` and `GrowthBookClient` support `savedGroupReferencesV2` for
@@ -466,6 +510,8 @@ The GrowthBook constructor has the following parameters:
 - **cache_ttl** (`int`) - How long to cache features in memory, in seconds (default `600` for `GrowthBook`; `60` for the async client's `Options`)
 - **features** (`dict`) - Feature definitions from the GrowthBook API (only required if `client_key` is not specified)
 - **forced_variations** (`dict`) - Dictionary of forced experiment variations (used for QA)
+- **default_hash_version** (`int`) - The hash version for percentage rollouts and experiments that don't set their own `hashVersion`. Default `1`.
+- **strict_features** (`bool`) - If true, raise a `ValueError` when `features` or `set_features` is given fields the SDK would drop. Default false, which logs a warning.
 
 There are also getter and setter methods for features and attributes if you need to update them later in the request:
 

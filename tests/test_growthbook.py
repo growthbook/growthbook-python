@@ -1714,9 +1714,7 @@ def test_loose_unmarshalling(mocker):
                     }
                 ]
             },
-            {
-                "hashVersion": 1
-            }
+            {}
         ]
     }
 

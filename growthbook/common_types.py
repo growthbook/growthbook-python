@@ -1,10 +1,13 @@
 #!/usr/bin/env python
 
+import difflib
+import inspect
 import json
 import logging
 import threading
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from typing import (
     TYPE_CHECKING,
     Any,
@@ -142,7 +145,8 @@ class Experiment(Generic[T]):
         self.namespace = namespace
         self.force = force
         self.hashAttribute = hashAttribute
-        self.hashVersion = hashVersion or 1
+        # None when unset, so Options.default_hash_version applies at evaluation.
+        self.hashVersion = hashVersion
         self.ranges = ranges
         self.meta = meta
         self.filters = filters
@@ -413,7 +417,8 @@ class FeatureRule(object):
         self.force = None if force is _NO_FORCE else force
         self.hashAttribute = hashAttribute
         self.fallbackAttribute = fallbackAttribute
-        self.hashVersion = hashVersion or 1
+        # None when unset, so Options.default_hash_version applies at evaluation.
+        self.hashVersion = hashVersion
         self.range = range
         self.ranges = ranges
         self.meta = meta
@@ -799,6 +804,21 @@ class Options:
     # sticky_bucket_cache_size. Non-positive values disable caching.
     sticky_bucket_cache_ttl: float = 0
     sticky_bucket_cache_size: int = 1000
+    # The hash version for percentage rollouts and experiments that don't set
+    # their own hashVersion. Version 1 is slightly biased; changing this
+    # reassigns the users of those rollouts and experiments.
+    default_hash_version: int = 1
+    # An SDK payload ({"features": ..., "savedGroups": ...}) to evaluate from
+    # as soon as the client is constructed, e.g. a JSON file kept in the app.
+    # Without a client_key nothing is ever fetched. With one, initialize()
+    # skips its blocking first fetch and background refresh replaces the
+    # payload once the API responds. Like the payload of JS init/initSync.
+    payload: Optional[Dict[str, Any]] = None
+    # Raise a ValueError, instead of logging a warning, when features passed in
+    # by the app (payload above, or set_features) have fields the SDK would
+    # drop, such as a misspelled `condition`. Fetched features are never
+    # checked.
+    strict_features: bool = False
 
 
 @dataclass
@@ -861,6 +881,71 @@ def features_from_dict(features_data: Optional[Dict[str, Any]]) -> Dict[str, "Fe
                 defaultValue=feature.get("defaultValue", None),
             )
     return out
+
+
+_FEATURE_FIELDS = ("defaultValue", "rules")
+# What a rule dict may hold: everything FeatureRule takes, plus the metadata
+# the API sends on rules, which evaluation doesn't use.
+_RULE_FIELDS = tuple(
+    p.name for p in inspect.signature(FeatureRule).parameters.values() if p.kind is p.POSITIONAL_OR_KEYWORD
+) + ("metadata",)
+_RULE_FIELD_SET = frozenset(_RULE_FIELDS)
+# (kind, field name) pairs already logged by check_feature_fields
+_warned_unknown_fields: Set[Tuple[str, str]] = set()
+
+
+@lru_cache(maxsize=1024)
+def _closest_field(name: str, fields: Tuple[str, ...]) -> Optional[str]:
+    close = difflib.get_close_matches(name, fields, n=1)
+    return close[0] if close else None
+
+
+def check_feature_fields(features_data: Optional[Dict[str, Any]], strict: bool = False) -> None:
+    """Report the fields of the app's own feature definitions that will be
+    dropped. FeatureRule ignores what it doesn't know, so a misspelled
+    `condition` or `coverage` leaves a rule that applies to everyone. Features
+    may carry other fields, so there only near misses of `defaultValue` and
+    `rules` are reported.
+
+    They are logged, each field name once per process: apps that build a
+    client per request call this every time, often with a payload cached from
+    the API. With `strict` they raise a ValueError instead, every time."""
+    found: Dict[Tuple[str, str], List[str]] = {}
+    for key, feature in (features_data or {}).items():
+        if not isinstance(feature, dict):
+            continue
+        for name in feature:
+            if name not in _FEATURE_FIELDS and isinstance(name, str) and _closest_field(name, _FEATURE_FIELDS):
+                found.setdefault(("field", name), []).append(key)
+        rules = feature.get("rules")
+        for rule in rules if isinstance(rules, list) else ():
+            if not isinstance(rule, dict) or _RULE_FIELD_SET.issuperset(rule):
+                continue
+            for name in rule:
+                if name not in _RULE_FIELD_SET and isinstance(name, str):
+                    keys = found.setdefault(("rule field", name), [])
+                    if keys[-1:] != [key]:
+                        keys.append(key)
+
+    def describe(kind: str, name: str, keys: List[str], ending: str) -> str:
+        close = _closest_field(name, _FEATURE_FIELDS if kind == "field" else _RULE_FIELDS)
+        return 'Unknown %s "%s" in feature "%s"%s%s%s' % (
+            kind,
+            name,
+            keys[0],
+            " and %d more" % (len(keys) - 1) if len(keys) > 1 else "",
+            ending,
+            ' Did you mean "%s"?' % close if close else "",
+        )
+
+    if strict:
+        if found:
+            raise ValueError("\n".join(describe(kind, name, keys, ".") for (kind, name), keys in found.items()))
+        return
+    for (kind, name), keys in found.items():
+        if (kind, name) not in _warned_unknown_fields:
+            _warned_unknown_fields.add((kind, name))
+            logger.warning(describe(kind, name, keys, " is ignored."))
 
 
 def features_to_dicts(features_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:

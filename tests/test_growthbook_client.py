@@ -1800,9 +1800,9 @@ async def test_reduce_payload_includes_feature_objects():
         assert await client.get_feature_value("obj", None, user) is False
         reduced = client.reduce_payload(user)
         assert reduced["features"] == {
-            "obj": {"defaultValue": True, "rules": [{"force": False, "hashVersion": 1}]},
+            "obj": {"defaultValue": True, "rules": [{"force": False}]},
             "mixed": {"defaultValue": 1, "rules": [
-                {"condition": {"country": "US"}, "force": 2, "hashVersion": 1},
+                {"condition": {"country": "US"}, "force": 2},
             ]},
             "plain": {"defaultValue": "x"},
         }
@@ -1825,6 +1825,6 @@ async def test_reduce_payload_keeps_zero_coverage():
         assert await client.get_feature_value("obj", None, user) is False
         reduced = client.reduce_payload(user)
         for key in ("obj", "mixed"):
-            assert reduced["features"][key]["rules"] == [{"force": True, "coverage": 0, "hashVersion": 1}]
+            assert reduced["features"][key]["rules"] == [{"force": True, "coverage": 0}]
     finally:
         await client.close()

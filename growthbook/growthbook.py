@@ -43,6 +43,7 @@ from .common_types import (
     tracking_dedupe_key,
     tracking_user_context,
     validate_remote_eval_options,
+    check_feature_fields,
 )
 
 from base64 import b64decode
@@ -957,6 +958,14 @@ class GrowthBook(object):
         # set_remote_group_ids).
         remote_group_ids: Optional[List[str]] = None,
         remoteGroupIds: Optional[List[str]] = None,
+        # After remoteGroupIds so every earlier positional index is preserved.
+        # The hash version for rollouts and experiments that don't set their
+        # own hashVersion (see Options.default_hash_version).
+        default_hash_version: int = 1,
+        # Raise a ValueError, instead of logging a warning, when `features` or
+        # a later set_features has fields the SDK would drop (see
+        # Options.strict_features).
+        strict_features: bool = False,
     ) -> None:
         remote_eval = remote_eval or remoteEval
         self._remote_group_ids = remote_group_ids if remote_group_ids is not None else remoteGroupIds
@@ -1029,6 +1038,10 @@ class GrowthBook(object):
         # Re-entrant because _ingest_payload calls set_features while holding
         # it. Evals stay lock-free — they read the published snapshot.
         self._payload_lock = threading.RLock()
+        # Whether set_features checks its input for unknown fields. Only
+        # changed while holding _payload_lock (see _ingest_payload).
+        self._checks_feature_fields = True
+        self._strict_features = strict_features
         self._event_logger: Optional[EventLogger] = None
 
         # support plugins
@@ -1045,7 +1058,8 @@ class GrowthBook(object):
                 sticky_bucket_service=self.sticky_bucket_service,
                 sticky_bucket_identifier_attributes=self.sticky_bucket_identifier_attributes,
                 enabled=self._enabled,
-                qa_mode=self._qaMode
+                qa_mode=self._qaMode,
+                default_hash_version=default_hash_version,
             ),
             features={},
             saved_groups=self._saved_groups,
@@ -1122,7 +1136,14 @@ class GrowthBook(object):
             if "contextualBandits" in data:
                 self._contextual_bandits = data["contextualBandits"]
             if "features" in data:
-                self.set_features(data["features"])
+                # Through set_features, which subclasses may override, but
+                # without its unknown-field check: a newer API may send
+                # fields this version drops.
+                self._checks_feature_fields = False
+                try:
+                    self.set_features(data["features"])
+                finally:
+                    self._checks_feature_fields = True
             elif "savedGroups" in data or "contextualBandits" in data:
                 self._publish_global_context()
 
@@ -1157,6 +1178,8 @@ class GrowthBook(object):
         Without it, an immediate `load_features()` after such a signal
         would just return the stale cached payload — defeating the
         invalidation."""
+        if self._has_only_preset_features():
+            return
         payload = self._remote_eval_payload() if self._remoteEval else None
         response = feature_repo.load_features(
             self._api_host,
@@ -1172,6 +1195,8 @@ class GrowthBook(object):
             self._ingest_payload(response)
 
     async def load_features_async(self, force_refresh: bool = False) -> None:
+        if self._has_only_preset_features():
+            return
         if not self._client_key:
             raise ValueError("Must specify `client_key` to refresh features")
 
@@ -1189,6 +1214,11 @@ class GrowthBook(object):
 
         if features is not None:
             self._ingest_payload(features)
+
+    def _has_only_preset_features(self) -> bool:
+        """Features were passed in and there is no client_key to fetch with,
+        so loading features has nothing to do (and nothing to raise about)."""
+        return not self._client_key and bool(self._features)
 
     def _features_event_handler(self, features: str) -> None:
         decoded = json.loads(features)
@@ -1260,6 +1290,8 @@ class GrowthBook(object):
         self._is_updating_features = True
         try:
             with self._payload_lock:
+                if self._checks_feature_fields:
+                    check_feature_fields(features, self._strict_features)
                 self._features = {}
                 for key, feature in features.items():
                     if isinstance(feature, Feature):
