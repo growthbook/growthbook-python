@@ -164,7 +164,13 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
             self.logger.error("Failed to initialize tracking plugin: %s", e)
 
     def cleanup(self) -> None:
-        """Flush any pending events and release resources."""
+        """Flush any pending events and release resources.
+
+        Doesn't unregister the tracking listener. One plugin object may be
+        shared by several instances (e.g. per-request instances sharing one
+        batching plugin) and cleanup() can't tell which of them is being
+        destroyed; each instance drops the listeners registered on it in its
+        own destroy(), so the others keep reporting."""
         self._flush_events()
         with self._batch_lock:
             if self._flush_timer:
@@ -176,23 +182,21 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
     # Experiment / feature auto-tracking (legacy hooks)
     # ------------------------------------------------------------------
 
+    def _on_experiment_viewed(self, experiment: Any, result: Any, user_context: Any = None) -> None:
+        self._track_experiment_viewed(experiment, result, user_context)
+        if self.additional_callback:
+            self._safe_execute(self.additional_callback, experiment, result, user_context)
+
     def _setup_experiment_tracking(self, gb_instance: Any) -> None:
-        def tracking_wrapper(experiment: Any, result: Any, user_context: Any = None) -> None:
-            self._track_experiment_viewed(experiment, result, user_context)
-            if self.additional_callback:
-                self._safe_execute(self.additional_callback, experiment, result, user_context)
+        tracking_wrapper = self._on_experiment_viewed
 
-        if hasattr(gb_instance, "_trackingCallback"):
-            original = gb_instance._trackingCallback
-
-            def legacy_wrapper(experiment: Any, result: Any, user_context: Any = None) -> None:
-                tracking_wrapper(experiment, result, user_context)
-                if original:
-                    # The user's callback follows the TrackingCallback contract:
-                    # invoked with keyword arguments, same as both clients do.
-                    self._safe_execute(original, experiment=experiment, result=result, user_context=user_context)
-
-            gb_instance._trackingCallback = legacy_wrapper
+        if hasattr(gb_instance, "_add_tracking_listener"):
+            # Own listener slot, not the user's callback: a later
+            # set_tracking_callback() must not silently drop this sink, and
+            # the user's callback is still invoked by the instance itself.
+            # One bound method per plugin, so registering the same plugin
+            # twice on an instance doesn't add a second listener.
+            gb_instance._add_tracking_listener(self._on_experiment_viewed)
 
         elif hasattr(gb_instance, "options") and hasattr(
             gb_instance.options, "on_experiment_viewed"
@@ -209,7 +213,7 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
 
         else:
             self.logger.warning(
-                "_trackingCallback or on_experiment_viewed not found — "
+                "_add_tracking_listener or on_experiment_viewed not found — "
                 "experiment tracking may not work"
             )
 

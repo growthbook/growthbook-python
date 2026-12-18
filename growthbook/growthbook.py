@@ -1021,6 +1021,16 @@ class GrowthBook(object):
         self._forcedFeatures: Dict[str, Any] = forced_features or {}
 
         self._tracked: Dict[TrackingDedupeKey, Any] = {}
+        # Internal tracking listeners, installed by plugins. Kept apart from
+        # the user's callback so `set_tracking_callback` can't silently
+        # replace a plugin's sink. Listeners have their own dedupe set because
+        # they are marked on first delivery, while the user callback keeps its
+        # existing contract of being retried if it raised.
+        self._tracking_listeners: List[TrackingCallback] = []
+        self._tracked_for_listeners: Set[TrackingDedupeKey] = set()
+        # Makes the listener dedupe check-and-mark atomic, so concurrent
+        # evaluations of one exposure deliver it to plugins once.
+        self._listeners_dedupe_lock = threading.Lock()
         self._deferred_buffer: Optional[TrackingBuffer] = TrackingBuffer() if defer_tracking else None
         self._assigned: Dict[str, Any] = {}
         self._subscriptions: Set[Callable[[Experiment[Any], Result[Any]], None]] = set()
@@ -1377,6 +1387,11 @@ class GrowthBook(object):
         try:
             self._subscriptions.clear()
             self._tracked.clear()
+            self._tracked_for_listeners.clear()
+            # Plugins' listeners are dropped here, by the instance that holds
+            # them, rather than in plugin.cleanup(): a plugin shared by several
+            # instances can't tell which one is being destroyed.
+            self._tracking_listeners.clear()
             if self._deferred_buffer:
                 self._deferred_buffer.clear()
             self._assigned.clear()
@@ -1391,6 +1406,63 @@ class GrowthBook(object):
             logger.debug("GrowthBook instance destroyed successfully")
         except Exception as e:
             logger.warning(f"Error clearing internal state: {e}")
+
+    def set_tracking_callback(self, callback: Optional[TrackingCallback]) -> None:
+        """Install (or replace) the experiment tracking callback at runtime.
+
+        Takes effect on the next evaluation: the evaluation context is rebuilt
+        per call, so no re-initialization is needed. Pass None to detach.
+
+        This owns only the user's sink. Plugins such as
+        GrowthBookTrackingPlugin register their own listeners, which keep
+        receiving exposures whatever is set here.
+
+        Exposure dedupe is per instance, not per callback: an exposure this
+        instance has already delivered is not re-sent to a newly installed
+        callback. Re-sending would also reach the plugin listeners, which
+        share the same exposures, and report them twice.
+
+        An exposure counts as delivered only when the callback returns. One
+        that raises is logged and retried on the next evaluation, with or
+        without plugins installed; plugin listeners still get it once.
+
+        Deliberately does NOT flush the deferred tracking buffer, unlike the TS
+        SDK's `setTrackingCallback`. There the buffer exists *because* no sink
+        was installed, so flushing is the only way those calls are ever
+        delivered. Here it serves a different purpose — `defer_tracking=True`
+        buffers exposures for hand-off to a client SDK via
+        `get_deferred_tracking_calls()` — so draining it into a callback would
+        either double-report (the buffer records independently of the callback,
+        so an exposure that happened while a sink was attached is in both) or
+        break that hand-off. Nothing is lost by not flushing: buffered calls
+        stay retrievable through `get_deferred_tracking_calls()`, and
+        evaluations after this call reach the new callback normally."""
+        self._trackingCallback = callback
+
+    def get_tracking_callback(self) -> Optional[TrackingCallback]:
+        """The current user tracking callback, or None.
+
+        Exposed so a consumer can wrap rather than replace it. Plugin
+        listeners are not part of it."""
+        return self._trackingCallback
+
+    def _add_tracking_listener(self, listener: TrackingCallback) -> None:
+        """Internal: register a plugin's tracking sink. Invoked before the
+        user callback, with the same keyword arguments, and unaffected by
+        `set_tracking_callback`."""
+        if listener not in self._tracking_listeners:
+            self._tracking_listeners.append(listener)
+
+    def set_feature_usage_callback(
+        self, callback: Optional[FeatureUsageCallback]
+    ) -> None:
+        """Install (or replace) the feature usage callback at runtime.
+        Takes effect on the next evaluation. Pass None to detach."""
+        self._featureUsageCallback = callback
+
+    def get_feature_usage_callback(self) -> Optional[FeatureUsageCallback]:
+        """The current feature usage callback, or None."""
+        return self._featureUsageCallback
 
     def set_event_logger(self, fn: EventLogger) -> None:
         """Register a callable that will be invoked by log_event.
@@ -1508,7 +1580,7 @@ class GrowthBook(object):
             # Wired only when a consumer exists (contexts are per-eval, so a
             # callback installed later — e.g. by a plugin — is still picked
             # up), letting core skip dead work like rule.tracks hydration.
-            tracking_cb = self._track if self._trackingCallback else None,
+            tracking_cb = self._track if (self._trackingCallback or self._tracking_listeners) else None,
             callback_subscription = self._fireSubscriptions,
             feature_usage_cb = self._feature_usage if self._featureUsageCallback else None,
             tracking_buffer = self._deferred_buffer,
@@ -1548,7 +1620,8 @@ class GrowthBook(object):
             # for the evaluation, even if the caller mutates them afterwards.
             self._featureUsageCallback(key, result, tracking_user_context(user_context))
         except Exception:
-            pass
+            # Logged like the async client does, so a failing sink is visible.
+            logger.exception("Error in feature usage callback")
 
     @deprecated("getAllResults is deprecated, use get_all_results instead")
     def getAllResults(self) -> Dict[str, Dict[str, Any]]:
@@ -1604,10 +1677,23 @@ class GrowthBook(object):
             self._deferred_buffer.clear()
 
     def _track(self, experiment: Experiment[Any], result: Result[Any], user_context: UserContext) -> None:
-        if not self._trackingCallback:
+        if not self._trackingCallback and not self._tracking_listeners:
             return None
         key = tracking_dedupe_key(experiment, result)
-        if not self._tracked.get(key):
+        deliver_to_listeners = False
+        if self._tracking_listeners:
+            with self._listeners_dedupe_lock:
+                if key not in self._tracked_for_listeners:
+                    self._tracked_for_listeners.add(key)
+                    deliver_to_listeners = True
+        if deliver_to_listeners:
+            snapshot = tracking_user_context(user_context)
+            for listener in list(self._tracking_listeners):
+                try:
+                    listener(experiment=experiment, result=result, user_context=snapshot)
+                except Exception as e:
+                    logger.exception(e)
+        if self._trackingCallback and not self._tracked.get(key):
             try:
                 # Snapshot so the logged attributes are exactly the ones used
                 # for bucketing, even if the caller mutates them afterwards.
