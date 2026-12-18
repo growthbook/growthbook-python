@@ -573,6 +573,15 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         else:
             await self._start_http_refresh()
 
+    def loaded_payload(self) -> Optional[Dict[str, Any]]:
+        """The current payload if one has arrived since the last
+        stop_refresh(), else None. Lets a client that registers late (its own
+        initial load failed) pick up what other clients sharing this
+        repository already received."""
+        if not self._features_loaded:
+            return None
+        return dict(self._feature_cache.get_current_state())
+
     async def start_initial_load_retry(self) -> None:
         """Retry the initial feature load with backoff until it succeeds.
 
@@ -583,11 +592,6 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         if self._initial_load_task is not None and not self._initial_load_task.done():
             return
 
-        # The repository is shared by every client with the same api_host and
-        # client_key, so a payload delivered before this retry (possibly to a
-        # client that has since closed) must not end the retry for the client
-        # that just failed its initial load.
-        self._features_loaded = False
         backoff = BackoffStrategy()
 
         async def retry_loop() -> None:
@@ -1173,7 +1177,8 @@ class GrowthBookClient:
     async def initialize(self) -> bool:
         """Initialize client with features and start refresh.
 
-        Returns False if the initial feature load failed. The client still
+        Returns False if the initial feature load failed and no other client
+        sharing the same api_host and client_key has features yet. The client still
         registers for updates and keeps refreshing in the background, so it
         recovers once the API is reachable; until then evaluations raise
         RuntimeError. Call close() when done either way to stop the
@@ -1229,6 +1234,16 @@ class GrowthBookClient:
             # Start feature refresh (no-op if already running)
             refresh_strategy = self.options.refresh_strategy or FeatureRefreshStrategy.STALE_WHILE_REVALIDATE
             await self._features_repository.start_feature_refresh(refresh_strategy)
+
+            if not initial_features and self._global_context is None:
+                # The repository is shared by clients with the same api_host
+                # and client_key. A payload may have reached it, and only the
+                # clients registered at that time, while this load was in
+                # flight; take it now that the callback is registered.
+                shared_payload = self._features_repository.loaded_payload()
+                if shared_payload:
+                    await self._feature_update_callback(shared_payload)
+                    return True
 
             if not initial_features:
                 if refresh_strategy == FeatureRefreshStrategy.SERVER_SENT_EVENTS:
