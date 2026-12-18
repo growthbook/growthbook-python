@@ -1,3 +1,4 @@
+import copy
 import inspect
 import json
 import logging
@@ -322,11 +323,15 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
     ) -> None:
         """Called by GrowthBook.log_event / GrowthBookClient.log_event."""
         try:
-            attrs: Dict[str, Any] = getattr(user_context, "attributes", {}) or {}
+            # Snapshot the caller's dicts: events are serialized only when the
+            # batch is flushed, so later mutations must not rewrite them.
+            attrs: Dict[str, Any] = copy.deepcopy(
+                getattr(user_context, "attributes", {}) or {}
+            )
             url: str = getattr(user_context, "url", "") or ""
             payload = _build_event_payload(
                 event_name=event_name,
-                properties=properties or {},
+                properties=copy.deepcopy(properties) if properties else {},
                 attributes=attrs,
                 url=url,
                 sdk_version=self._get_sdk_version(),
