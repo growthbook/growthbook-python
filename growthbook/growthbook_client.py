@@ -100,14 +100,16 @@ class BackoffStrategy:
 
     def next_delay(self) -> float:
         """Calculate next delay with jitter"""
-        delay = min(
-            self.current_delay * (self.multiplier ** self.attempt), 
-            self.max_delay
-        )
+        uncapped = self.current_delay * (self.multiplier ** self.attempt)
+        delay = min(uncapped, self.max_delay)
+        # Stop growing the exponent once the cap is reached: on a long outage
+        # `multiplier ** attempt` would otherwise overflow (OverflowError at
+        # attempt 1024 with the default multiplier).
+        if uncapped < self.max_delay:
+            self.attempt += 1
         # Add random jitter
         jitter_amount = delay * self.jitter
         delay = delay + (random.random() * 2 - 1) * jitter_amount
-        self.attempt += 1
         return max(delay, self.initial_delay)
 
     def reset(self) -> None:
@@ -180,6 +182,10 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         self._remote_eval = remote_eval
         self._refresh_lock = threading.Lock()
         self._refresh_task: Optional[asyncio.Task[None]] = None
+        # Background retry of a failed initial load (SSE strategy only).
+        self._initial_load_task: Optional[asyncio.Task[None]] = None
+        # Set once any payload reaches _handle_feature_update.
+        self._features_loaded = False
         self._stop_event = asyncio.Event()
         self._backoff = BackoffStrategy()
         self._feature_cache = FeatureCache()
@@ -384,6 +390,7 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
             data.get("savedGroups"),
             data.get("contextualBandits")
         )
+        self._features_loaded = True
 
         # Create a copy of callbacks to avoid modification during iteration
         with self._refresh_lock:
@@ -566,9 +573,62 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         else:
             await self._start_http_refresh()
 
+    def loaded_payload(self) -> Optional[Dict[str, Any]]:
+        """The current payload if one has arrived since the last
+        stop_refresh(), else None. Lets a client that registers late (its own
+        initial load failed) pick up what other clients sharing this
+        repository already received."""
+        if not self._features_loaded:
+            return None
+        return dict(self._feature_cache.get_current_state())
+
+    async def start_initial_load_retry(self) -> None:
+        """Retry the initial feature load with backoff until it succeeds.
+
+        Used with SSE after a failed initial load: SSE only delivers payloads
+        when features change, so without this the client would stay empty
+        until the next publish. Stops once any payload arrives (from this
+        loop or from SSE) and on stop_refresh(). No-op if already running."""
+        if self._initial_load_task is not None and not self._initial_load_task.done():
+            return
+
+        backoff = BackoffStrategy()
+
+        async def retry_loop() -> None:
+            while True:
+                await asyncio.sleep(backoff.next_delay())
+                if self._features_loaded:
+                    return
+                try:
+                    response = await self.load_features_async(
+                        self._api_host, self._client_key, self._decryption_key, self._cache_ttl
+                    )
+                    if response is not None:
+                        await self._handle_feature_update(response)
+                        return
+                except Exception:
+                    logger.exception("Initial feature load retry failed")
+
+        self._initial_load_task = asyncio.create_task(retry_loop())
+
     async def stop_refresh(self) -> None:
-        """Clean shutdown of refresh tasks"""
+        """Clean shutdown of refresh tasks.
+
+        The repository is shared by every GrowthBookClient with the same
+        api_host and client_key, so this stops refresh (and any initial-load
+        retry) for all of them, not only for the client being closed."""
         self._stop_event.set()
+        self._features_loaded = False
+        if self._initial_load_task is not None:
+            self._initial_load_task.cancel()
+            try:
+                await self._initial_load_task
+            except asyncio.CancelledError:
+                pass
+            except Exception:
+                logger.exception("Error stopping initial load retry")
+            finally:
+                self._initial_load_task = None
         # Ensure any SSE background thread is stopped as well.
         # stopAutoRefresh blocks joining a thread (up to `timeout` seconds),
         # so run it in the executor to keep the event loop free — same as the
@@ -1115,7 +1175,14 @@ class GrowthBookClient:
             await asyncio.sleep(0)
 
     async def initialize(self) -> bool:
-        """Initialize client with features and start refresh"""
+        """Initialize client with features and start refresh.
+
+        Returns False if the initial feature load failed and no other client
+        sharing the same api_host and client_key has features yet. The client still
+        registers for updates and keeps refreshing in the background, so it
+        recovers once the API is reachable; until then evaluations raise
+        RuntimeError. Call close() when done either way to stop the
+        background refresh."""
         if not self._features_repository:
             logger.error("No features repository available")
             return False
@@ -1143,26 +1210,49 @@ class GrowthBookClient:
                     )
                 return True
 
-            # Initial feature load
-            initial_features = await self._features_repository.load_features_async(
-                self.options.api_host or "https://cdn.growthbook.io",
-                self.options.client_key or "",
-                self.options.decryption_key or "",
-                self.options.cache_ttl
-            )
-            if not initial_features:
-                logger.error("Failed to load initial features")
-                return False
+            # Initial feature load. A failure here must not stop the callback
+            # registration and refresh start below, or the client would never
+            # fetch again and stay uninitialized until the process restarts.
+            initial_features: Optional[Dict[str, Any]] = None
+            try:
+                initial_features = await self._features_repository.load_features_async(
+                    self.options.api_host or "https://cdn.growthbook.io",
+                    self.options.client_key or "",
+                    self.options.decryption_key or "",
+                    self.options.cache_ttl
+                )
+            except Exception:
+                logger.exception("Initial feature load failed")
 
-            # Create global context with initial features
-            await self._feature_update_callback(initial_features)
+            if initial_features:
+                # Create global context with initial features
+                await self._feature_update_callback(initial_features)
 
-            # Set up callback for future updates
+            # Set up callback for future updates (no-op if already registered)
             self._features_repository.add_callback(self._feature_update_callback)
 
-            # Start feature refresh
+            # Start feature refresh (no-op if already running)
             refresh_strategy = self.options.refresh_strategy or FeatureRefreshStrategy.STALE_WHILE_REVALIDATE
             await self._features_repository.start_feature_refresh(refresh_strategy)
+
+            if not initial_features and self._global_context is None:
+                # The repository is shared by clients with the same api_host
+                # and client_key. A payload may have reached it, and only the
+                # clients registered at that time, while this load was in
+                # flight; take it now that the callback is registered.
+                shared_payload = self._features_repository.loaded_payload()
+                if shared_payload:
+                    await self._feature_update_callback(shared_payload)
+                    return True
+
+            if not initial_features:
+                if refresh_strategy == FeatureRefreshStrategy.SERVER_SENT_EVENTS:
+                    # SSE only pushes when features change, so retry the
+                    # initial load until it succeeds. HTTP polling retries
+                    # on its own.
+                    await self._features_repository.start_initial_load_retry()
+                logger.error("Failed to load initial features; retrying in the background")
+                return False
             return True
 
         except Exception as e:

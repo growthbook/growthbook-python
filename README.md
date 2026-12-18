@@ -194,7 +194,10 @@ async def main():
     # Create and initialize client
     client = GrowthBookClient(options)
     try:
-        # Initialize the client before using it
+        # Initialize the client before using it.
+        # False means the initial feature load failed. The client keeps
+        # retrying in the background and recovers once the API is reachable,
+        # so close() is still required (the finally block below handles it).
         success = await client.initialize()
         if not success:
             print("Failed to initialize GrowthBook client")
