@@ -1,0 +1,184 @@
+"""GrowthBookClient recovers when the initial feature load fails.
+
+initialize() used to return before registering the update callback and
+starting the refresh loop, so a failed first fetch left the client
+uninitialized for the life of the process.
+"""
+import asyncio
+from typing import Any, Callable, Dict, List, Optional
+from unittest.mock import patch
+
+import pytest
+import pytest_asyncio
+
+from growthbook.common_types import Options
+from growthbook.growthbook_client import (
+    EnhancedFeatureRepository,
+    FeatureRefreshStrategy,
+    GrowthBookClient,
+    UserContext,
+)
+
+FEATURES = {"features": {"test-feature": {"defaultValue": True}}, "savedGroups": {}}
+LOAD = "growthbook.growthbook_client.EnhancedFeatureRepository.load_features_async"
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def cleanup_singleton():
+    yield
+    EnhancedFeatureRepository._instances = {}
+    await asyncio.sleep(0)
+
+
+def make_options(strategy: FeatureRefreshStrategy) -> Options:
+    return Options(
+        api_host="https://test.growthbook.io",
+        client_key="test_key",
+        refresh_strategy=strategy,
+    )
+
+
+def scripted_load(results: List[Any]) -> Callable[..., Any]:
+    """Return each item in turn (raising exceptions); repeat the last one."""
+    calls = {"n": 0}
+
+    async def load(*args: Any, **kwargs: Any) -> Optional[Dict[str, Any]]:
+        item = results[min(calls["n"], len(results) - 1)]
+        calls["n"] += 1
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    return load
+
+
+async def wait_until(predicate: Callable[[], bool], timeout: float = 2.0) -> None:
+    deadline = asyncio.get_running_loop().time() + timeout
+    while not predicate():
+        if asyncio.get_running_loop().time() > deadline:
+            raise AssertionError("condition not met in time")
+        await asyncio.sleep(0.01)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [None, Exception("Network error")], ids=["empty", "raises"])
+async def test_http_refresh_recovers_after_failed_initial_load(first):
+    client = GrowthBookClient(make_options(FeatureRefreshStrategy.STALE_WHILE_REVALIDATE))
+    with patch(LOAD, side_effect=scripted_load([first, FEATURES])):
+        try:
+            assert await client.initialize() is False
+
+            await wait_until(lambda: client._global_context is not None)
+            assert await client.is_on("test-feature", UserContext(attributes={})) is True
+        finally:
+            await client.close()
+
+
+@pytest.mark.asyncio
+async def test_eval_raises_until_features_arrive():
+    client = GrowthBookClient(make_options(FeatureRefreshStrategy.STALE_WHILE_REVALIDATE))
+    with patch(LOAD, side_effect=scripted_load([None])):
+        try:
+            assert await client.initialize() is False
+            with pytest.raises(RuntimeError, match="not properly initialized"):
+                await client.is_on("test-feature", UserContext(attributes={}))
+        finally:
+            await client.close()
+
+
+@pytest.mark.asyncio
+async def test_repeated_initialize_after_failure_does_not_duplicate_refresh():
+    client = GrowthBookClient(make_options(FeatureRefreshStrategy.STALE_WHILE_REVALIDATE))
+    repo = client._features_repository
+    assert repo is not None
+    with patch(LOAD, side_effect=scripted_load([None])):
+        try:
+            assert await client.initialize() is False
+            task = repo._refresh_task
+            assert task is not None
+
+            assert await client.initialize() is False
+            assert repo._refresh_task is task
+            assert repo._callbacks.count(client._feature_update_callback) == 1
+        finally:
+            await client.close()
+
+
+@pytest.fixture
+def sse_patches():
+    with patch(
+        "growthbook.growthbook_client.EnhancedFeatureRepository.startAutoRefresh"
+    ), patch(
+        "growthbook.growthbook_client.EnhancedFeatureRepository.stopAutoRefresh"
+    ), patch(
+        "growthbook.growthbook_client.BackoffStrategy.next_delay", return_value=0.01
+    ):
+        yield
+
+
+@pytest.mark.asyncio
+async def test_sse_retries_initial_load_until_it_succeeds(sse_patches):
+    client = GrowthBookClient(make_options(FeatureRefreshStrategy.SERVER_SENT_EVENTS))
+    repo = client._features_repository
+    assert repo is not None
+    load = scripted_load([None, Exception("Network error"), None, FEATURES])
+    with patch(LOAD, side_effect=load):
+        try:
+            assert await client.initialize() is False
+
+            await wait_until(lambda: client._global_context is not None)
+            assert await client.is_on("test-feature", UserContext(attributes={})) is True
+            task = repo._initial_load_task
+            assert task is not None
+            await wait_until(task.done)
+        finally:
+            await client.close()
+
+
+@pytest.mark.asyncio
+async def test_sse_event_stops_initial_load_retry(sse_patches):
+    client = GrowthBookClient(make_options(FeatureRefreshStrategy.SERVER_SENT_EVENTS))
+    repo = client._features_repository
+    assert repo is not None
+    with patch(LOAD, side_effect=scripted_load([None])) as mock_load:
+        try:
+            assert await client.initialize() is False
+
+            await repo._handle_sse_event({"type": "features", "data": FEATURES})
+            task = repo._initial_load_task
+            assert task is not None
+            await wait_until(task.done)
+            calls = mock_load.call_count
+            await asyncio.sleep(0.05)
+            assert mock_load.call_count == calls
+            assert await client.is_on("test-feature", UserContext(attributes={})) is True
+        finally:
+            await client.close()
+
+
+@pytest.mark.asyncio
+async def test_close_cancels_initial_load_retry(sse_patches):
+    client = GrowthBookClient(make_options(FeatureRefreshStrategy.SERVER_SENT_EVENTS))
+    repo = client._features_repository
+    assert repo is not None
+    with patch(LOAD, side_effect=scripted_load([None])):
+        assert await client.initialize() is False
+        task = repo._initial_load_task
+        assert task is not None and not task.done()
+
+        await client.close()
+        assert task.cancelled()
+        assert repo._initial_load_task is None
+
+
+@pytest.mark.asyncio
+async def test_successful_initial_load_does_not_start_retry(sse_patches):
+    client = GrowthBookClient(make_options(FeatureRefreshStrategy.SERVER_SENT_EVENTS))
+    repo = client._features_repository
+    assert repo is not None
+    with patch(LOAD, side_effect=scripted_load([FEATURES])):
+        try:
+            assert await client.initialize() is True
+            assert repo._initial_load_task is None
+        finally:
+            await client.close()
