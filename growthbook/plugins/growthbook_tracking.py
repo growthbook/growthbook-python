@@ -1,3 +1,4 @@
+import copy
 import inspect
 import json
 import logging
@@ -47,12 +48,18 @@ def _build_event_payload(
     url: str,
     sdk_version: str,
 ) -> Dict[str, Any]:
-    """Build an ingestor payload that matches the JS SDK EventPayload shape."""
-    nested = {k: v for k, v in attributes.items() if k not in _TOP_LEVEL_ATTR_KEYS}
+    """Build an ingestor payload that matches the JS SDK EventPayload shape.
+
+    Properties and context are deep-copied so queued events keep the values
+    they had when logged, even if the caller mutates its dicts afterwards.
+    """
+    nested = copy.deepcopy(
+        {k: v for k, v in attributes.items() if k not in _TOP_LEVEL_ATTR_KEYS}
+    )
 
     payload: Dict[str, Any] = {
         "event_name": event_name,
-        "properties_json": properties or {},
+        "properties_json": copy.deepcopy(properties) if properties else {},
         "sdk_language": "python",
         "sdk_version": sdk_version,
         "url": url or "",

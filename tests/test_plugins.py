@@ -676,6 +676,50 @@ class TestLogEvent(unittest.TestCase):
         self.assertNotIn("user_id", payload["context_json"])
         self.assertNotIn("utmSource", payload["context_json"])
 
+    def test_build_event_payload_snapshots_properties_and_context(self):
+        """Mutating the caller's dicts after logging must not change the payload."""
+        from growthbook.plugins.growthbook_tracking import _build_event_payload
+
+        properties = {"plan": "free", "cart": {"total": 10}}
+        attrs = {"id": "u1", "profile": {"tier": "basic"}}
+        payload = _build_event_payload("e", properties, attrs, "", "x")
+
+        properties["plan"] = "pro"
+        properties["cart"]["total"] = 20
+        attrs["profile"]["tier"] = "gold"
+
+        self.assertEqual(payload["properties_json"], {"plan": "free", "cart": {"total": 10}})
+        self.assertEqual(payload["context_json"], {"profile": {"tier": "basic"}})
+
+    def test_queued_events_keep_properties_from_log_time(self):
+        """A reused properties dict must not rewrite events already in the batch."""
+        posted = []
+        sent = threading.Event()
+
+        def fake_post(url, data, headers, timeout):
+            posted.extend(json.loads(data))
+            sent.set()
+            response = MagicMock()
+            response.status_code = 200
+            return response
+
+        with patch("requests.post", side_effect=fake_post):
+            gb = GrowthBook(
+                client_key="sdk-test-key",
+                plugins=[growthbook_tracking_plugin(batch_size=100, batch_timeout=3600)],
+            )
+            properties = {"plan": "free", "cart": {"total": 10}}
+            gb.log_event("before_upgrade", properties)
+            properties["plan"] = "pro"
+            properties["cart"]["total"] = 20
+            gb.log_event("after_upgrade", properties)
+            gb.destroy()
+            self.assertTrue(sent.wait(timeout=2), "tracking did not send events")
+
+        by_name = {e["event_name"]: e["properties_json"] for e in posted}
+        self.assertEqual(by_name["before_upgrade"], {"plan": "free", "cart": {"total": 10}})
+        self.assertEqual(by_name["after_upgrade"], {"plan": "pro", "cart": {"total": 20}})
+
     def test_build_event_payload_device_id_fallback(self):
         """device_id falls back to anonymous_id then id."""
         from growthbook.plugins.growthbook_tracking import _build_event_payload
