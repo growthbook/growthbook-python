@@ -157,6 +157,43 @@ async def test_sse_event_stops_initial_load_retry(sse_patches):
 
 
 @pytest.mark.asyncio
+async def test_sse_retry_not_skipped_by_earlier_payload_on_shared_repo(sse_patches):
+    # Both clients share one repository (same api_host and client_key). A
+    # payload that reached it before B's failed load must not end B's retry.
+    options = make_options(FeatureRefreshStrategy.SERVER_SENT_EVENTS)
+    client_a = GrowthBookClient(options)
+    client_b = GrowthBookClient(options)
+    repo = client_a._features_repository
+    assert repo is not None and client_b._features_repository is repo
+    with patch(LOAD, side_effect=scripted_load([FEATURES, None, FEATURES])):
+        try:
+            assert await client_a.initialize() is True
+            await repo._handle_sse_event({"type": "features", "data": FEATURES})
+            assert repo._features_loaded is True
+
+            assert await client_b.initialize() is False
+            await wait_until(lambda: client_b._global_context is not None)
+            assert await client_b.is_on("test-feature", UserContext(attributes={})) is True
+        finally:
+            await client_b.close()
+            await client_a.close()
+
+
+@pytest.mark.asyncio
+async def test_sse_retry_survives_failing_feature_update(sse_patches):
+    client = GrowthBookClient(make_options(FeatureRefreshStrategy.SERVER_SENT_EVENTS))
+    malformed = {"features": [1]}  # FeatureCache.update raises on a non-mapping
+    with patch(LOAD, side_effect=scripted_load([None, malformed, FEATURES])):
+        try:
+            assert await client.initialize() is False
+
+            await wait_until(lambda: client._global_context is not None)
+            assert await client.is_on("test-feature", UserContext(attributes={})) is True
+        finally:
+            await client.close()
+
+
+@pytest.mark.asyncio
 async def test_close_cancels_initial_load_retry(sse_patches):
     client = GrowthBookClient(make_options(FeatureRefreshStrategy.SERVER_SENT_EVENTS))
     repo = client._features_repository

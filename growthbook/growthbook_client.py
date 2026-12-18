@@ -581,6 +581,11 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         if self._initial_load_task is not None and not self._initial_load_task.done():
             return
 
+        # The repository is shared by every client with the same api_host and
+        # client_key, so a payload delivered before this retry (possibly to a
+        # client that has since closed) must not end the retry for the client
+        # that just failed its initial load.
+        self._features_loaded = False
         backoff = BackoffStrategy()
 
         async def retry_loop() -> None:
@@ -592,18 +597,22 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                     response = await self.load_features_async(
                         self._api_host, self._client_key, self._decryption_key, self._cache_ttl
                     )
+                    if response is not None:
+                        await self._handle_feature_update(response)
+                        return
                 except Exception:
                     logger.exception("Initial feature load retry failed")
-                    continue
-                if response is not None:
-                    await self._handle_feature_update(response)
-                    return
 
         self._initial_load_task = asyncio.create_task(retry_loop())
 
     async def stop_refresh(self) -> None:
-        """Clean shutdown of refresh tasks"""
+        """Clean shutdown of refresh tasks.
+
+        The repository is shared by every GrowthBookClient with the same
+        api_host and client_key, so this stops refresh (and any initial-load
+        retry) for all of them, not only for the client being closed."""
         self._stop_event.set()
+        self._features_loaded = False
         if self._initial_load_task is not None:
             self._initial_load_task.cancel()
             try:
@@ -1160,7 +1169,13 @@ class GrowthBookClient:
             await asyncio.sleep(0)
 
     async def initialize(self) -> bool:
-        """Initialize client with features and start refresh"""
+        """Initialize client with features and start refresh.
+
+        Returns False if the initial feature load failed. The client still
+        registers for updates and keeps refreshing in the background, so it
+        recovers once the API is reachable; until then evaluations raise
+        RuntimeError. Call close() when done either way to stop the
+        background refresh."""
         if not self._features_repository:
             logger.error("No features repository available")
             return False
