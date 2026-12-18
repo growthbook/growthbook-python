@@ -1,5 +1,20 @@
 # Changelog
 
+## [4.1.2](https://github.com/growthbook/growthbook-python/compare/v4.1.1...v4.1.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* handle limited output encodings in corpus reports ([#181](https://github.com/growthbook/growthbook-python/issues/181)) ([1936cb5](https://github.com/growthbook/growthbook-python/commit/1936cb57ffd7282178e6e95c4a414dbc2656533b))
+* preserve the first empty experiment query override ([#180](https://github.com/growthbook/growthbook-python/issues/180)) ([16a66df](https://github.com/growthbook/growthbook-python/commit/16a66df1edd3b49fcf5bc92ba3f3fe2f6d183533))
+* retry cancelled async experiment tracking ([#179](https://github.com/growthbook/growthbook-python/issues/179)) ([b2c5e48](https://github.com/growthbook/growthbook-python/commit/b2c5e482b3fbd44e971be963342445492674faf4))
+* treat Decimal and Fraction as numbers in conditions ([#176](https://github.com/growthbook/growthbook-python/issues/176)) ([ca96051](https://github.com/growthbook/growthbook-python/commit/ca96051faf40182889212d473da973859be760c2))
+
+
+### Documentation
+
+* correct the synchronous feature cache default ([#175](https://github.com/growthbook/growthbook-python/issues/175)) ([2545d3d](https://github.com/growthbook/growthbook-python/commit/2545d3d90e54b43c18c58d6ade8c2e3c91dcc3e1))
+
 ## [4.1.1](https://github.com/growthbook/growthbook-python/compare/v4.1.0...v4.1.1) (2026-12-03)
 
 
