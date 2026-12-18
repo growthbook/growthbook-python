@@ -196,5 +196,11 @@ class TestGenerate:
             # No typed methods may exist at runtime — everything is inherited.
             assert "get_feature_value" not in module.TypedGrowthBook.__dict__
             assert "is_on" not in module.TypedGrowthBook.__dict__
+            # An attributes type argument is for checkers only
+            typed = module.TypedGrowthBook[dict](
+                attributes={"id": "1"}, features={"banner_text": {"defaultValue": "hello"}}
+            )
+            assert type(typed) is module.TypedGrowthBook
+            assert typed.get_feature_value("banner_text", "fallback") == "hello"
         finally:
             del sys.modules["growthbook_features"]

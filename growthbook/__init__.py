@@ -21,6 +21,7 @@ from .common_types import (
 
 from .growthbook import (
     AbstractFeatureCache,
+    AttributesT,
     FeatureRepository,
     GrowthBook,
     InMemoryFeatureCache,
@@ -63,6 +64,7 @@ __all__ = [
     # Configuration / context
     "Options",
     "UserContext",
+    "AttributesT",
     "FeatureRefreshStrategy",
     "TrackingBuffer",
     "PayloadFilters",
