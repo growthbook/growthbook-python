@@ -1852,3 +1852,24 @@ async def test_run_experiment_url_targeting_uses_user_context_url():
 
     assert hit.inExperiment is True
     assert miss.inExperiment is False
+
+
+@pytest.mark.asyncio
+async def test_run_experiment_url_targeting_falls_back_to_options_url():
+    """Options.url is used when UserContext has no url."""
+    EnhancedFeatureRepository._instances = {}
+    exp = Experiment(key="url-exp", variations=[0, 1], url="https://example.com/pricing")
+
+    with patch('growthbook.FeatureRepository.load_features_async',
+               new_callable=AsyncMock, return_value={"features": {}}), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.start_feature_refresh',
+               new_callable=AsyncMock), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.stop_refresh',
+               new_callable=AsyncMock):
+        async with GrowthBookClient(Options(
+            api_host="https://localhost.growthbook.io", client_key="test-key",
+            url="https://example.com/pricing"
+        )) as client:
+            result = await client.run(exp, UserContext(attributes={"id": "1"}))
+
+    assert result.inExperiment is True
