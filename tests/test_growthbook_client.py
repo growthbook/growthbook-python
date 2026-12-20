@@ -1828,3 +1828,27 @@ async def test_reduce_payload_keeps_zero_coverage():
             assert reduced["features"][key]["rules"] == [{"force": True, "coverage": 0, "hashVersion": 1}]
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+async def test_run_experiment_url_targeting_uses_user_context_url():
+    """experiment.url is matched against UserContext.url, like the sync client."""
+    EnhancedFeatureRepository._instances = {}
+    exp = Experiment(key="url-exp", variations=[0, 1], url="https://example.com/pricing")
+
+    with patch('growthbook.FeatureRepository.load_features_async',
+               new_callable=AsyncMock, return_value={"features": {}}), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.start_feature_refresh',
+               new_callable=AsyncMock), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.stop_refresh',
+               new_callable=AsyncMock):
+        async with GrowthBookClient(Options(
+            api_host="https://localhost.growthbook.io", client_key="test-key"
+        )) as client:
+            hit = await client.run(
+                exp, UserContext(attributes={"id": "1"}, url="https://example.com/pricing"))
+            miss = await client.run(
+                exp, UserContext(attributes={"id": "1"}, url="https://example.com/other"))
+
+    assert hit.inExperiment is True
+    assert miss.inExperiment is False
