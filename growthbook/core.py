@@ -1522,7 +1522,9 @@ def _get_sticky_bucket_assignments(evalContext: EvaluationContext,
     resolved_attr, hashValue = _getHashValue(attr=attr, eval_context=evalContext)
     key = f"{resolved_attr}||{hashValue}"
     if key in evalContext.user.sticky_bucket_assignment_docs:
-        merged = evalContext.user.sticky_bucket_assignment_docs[key].get("assignments", {})
+        # Copy: merging the fallback into the stored doc would make the new
+        # assignment look already saved, so it would never be persisted.
+        merged = dict(evalContext.user.sticky_bucket_assignment_docs[key].get("assignments", {}))
 
     # Search for docs stored for fallback attribute
     if fallback:
