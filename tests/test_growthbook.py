@@ -2531,21 +2531,24 @@ def test_gb_start_auto_refresh_raises_without_client_key(gb_factory):
         gb.start_auto_refresh()
 
 def test_gb_start_auto_refresh_delegates_to_feature_repo(gb_factory):
-    """startAutoRefresh passes args into feature_repo.startAutoRefresh."""
+    """start_auto_refresh subscribes the instance to its key's stream."""
     gb=gb_factory(
         api_host="https://cdn.example.com",
         client_key="sdk-key",
         streaming_connection_timeout=60,
     )
 
-    with patch.object(feature_repo,"startAutoRefresh") as mock_start:
+    with patch.object(feature_repo,"subscribe_streaming") as mock_start:
         gb.start_auto_refresh()
 
     mock_start.assert_called_once_with(
         api_host="https://cdn.example.com",
         client_key="sdk-key",
-        cb=gb._dispatch_sse_event,
+        handler=gb._dispatch_sse_event,
+        per_instance=False,
         streaming_timeout=60,
+        decryption_key="",
+        cache_ttl=600,
     )
 
 def test_gb_start_auto_refresh_passes_dispatch_as_callback(make_gb_simple):
@@ -2554,9 +2557,9 @@ def test_gb_start_auto_refresh_passes_dispatch_as_callback(make_gb_simple):
     captured={}
 
     def fake_start(**kwargs):
-        captured["cb"]=kwargs["cb"]
+        captured["cb"]=kwargs["handler"]
 
-    with patch.object(feature_repo,"startAutoRefresh",side_effect=fake_start):
+    with patch.object(feature_repo,"subscribe_streaming",side_effect=fake_start):
         gb.start_auto_refresh()
 
     assert captured["cb"].__func__ is gb._dispatch_sse_event.__func__
