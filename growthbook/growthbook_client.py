@@ -17,6 +17,7 @@ import traceback
 from collections import OrderedDict
 from datetime import datetime
 from growthbook import FeatureRepository, feature_repo
+from .growthbook import backoff_delay
 from contextlib import asynccontextmanager
 
 from .core import _eval_feature_and_report, _hash_string, _is_hashable, reduce_payload, run_experiment
@@ -51,6 +52,7 @@ from .common_types import (
     TrackingDedupeKey,
     tracking_dedupe_key,
     tracking_user_context,
+    validate_polling_interval,
     validate_remote_eval_options,
 )
 
@@ -179,11 +181,21 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         # down the CDN path on a fresh client.
         self._remote_eval = remote_eval
         self._refresh_lock = threading.Lock()
+        # SSE lifecycle task. Polling gets its own task so the two can run
+        # side by side (see `start_feature_refresh`).
         self._refresh_task: Optional[asyncio.Task[None]] = None
+        self._poll_task: Optional[asyncio.Task[None]] = None
+        # Interval the running poll task uses, and whether it bypasses the
+        # cache (i.e. came from an explicit polling_interval).
+        self._poll_config: Optional[Tuple[float, bool]] = None
         self._stop_event = asyncio.Event()
         self._backoff = BackoffStrategy()
         self._feature_cache = FeatureCache()
         self._callbacks: List[Callable[[Dict[str, Any]], Awaitable[None]]] = []
+        # Bumped on every applied update. A poll compares it before and after
+        # its fetch: if SSE applied a payload meanwhile, the poll's response
+        # may be older and is dropped instead of overwriting newer flags.
+        self._update_seq = 0
         self._last_successful_refresh: Optional[datetime] = None
         self._refresh_in_progress = asyncio.Lock()
         self.http_connect_timeout = http_connect_timeout
@@ -376,6 +388,7 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
 
     async def _handle_feature_update(self, data: Dict[str, Any]) -> None:
         """Update features with memory optimization"""
+        self._update_seq += 1
         # Directly update with new features
         # Sections absent from the payload are passed as None so the cache
         # preserves their current values (see FeatureCache.update).
@@ -512,42 +525,74 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
             # Start a task that owns the SSE lifecycle and cleanup.
             self._refresh_task = asyncio.create_task(_maintain_sse_connection())
 
-    async def _start_http_refresh(self, interval: int = 60) -> None:
-        """Enhanced HTTP polling with backoff"""
-        if self._refresh_task:
+    async def _start_http_refresh(
+        self, interval: float = 60, bypass_cache: bool = False
+    ) -> None:
+        """Enhanced HTTP polling with backoff.
+
+        `bypass_cache` makes the configured interval the interval actually
+        used. Without it the loop goes through the feature cache, so any
+        interval shorter than `cache_ttl` issues no request at all — it just
+        re-reads the cached payload and sleeps again.
+
+        A failed fetch usually surfaces as `None` rather than an exception, so
+        both count as failures: the wait grows from `interval` via
+        `backoff_delay` and returns to `interval` on the next success."""
+        if self._poll_task:
+            # One repository (and poll task) per (api_host, client_key): a
+            # later client asking for its own polling_interval doesn't get it.
+            if bypass_cache and self._poll_config != (interval, True):
+                logger.warning(
+                    "Polling for %s is already running (%s); ignoring "
+                    "polling_interval=%ss from another client on the same key",
+                    self._client_key,
+                    f"every {self._poll_config[0]}s" if self._poll_config else "default",
+                    interval,
+                )
             return
 
         async def refresh_loop() -> None:
+            failures = 0
             try:
                 while not self._stop_event.is_set():
                     async with self.refresh_operation() as should_refresh:
                         if should_refresh:
+                            seq_before_fetch = self._update_seq
                             try:
                                 response = await self.load_features_async(
                                     api_host=self._api_host,
                                     client_key=self._client_key,
                                     decryption_key=self._decryption_key,
-                                    ttl=self._cache_ttl
+                                    ttl=self._cache_ttl,
+                                    force_refresh=bypass_cache,
                                 )
-                                if response is not None:
-                                    await self._handle_feature_update(response)
-                                # On success, reset backoff and use normal interval
-                                self._backoff.reset()
-                                try:
-                                    await asyncio.sleep(interval)
-                                except asyncio.CancelledError:
-                                    # Allow cancellation during sleep
-                                    raise
                             except Exception as e:
-                                # On failure, use backoff delay
-                                delay = self._backoff.next_delay()
-                                logger.error(f"Refresh failed, next attempt in {delay:.2f}s: {str(e)}")
+                                response = None
+                                logger.error(f"Refresh failed: {str(e)}")
                                 traceback.print_exc()
-                                try:
-                                    await asyncio.sleep(delay)
-                                except asyncio.CancelledError:
-                                    # Allow cancellation during sleep
-                                    raise
+                            if response is None:
+                                failures += 1
+                            else:
+                                # The fetch succeeded, so the CDN is reachable:
+                                # an error in update handling is logged but
+                                # doesn't back off the next poll.
+                                failures = 0
+                                if self._update_seq != seq_before_fetch:
+                                    # Another path (an SSE event) applied an
+                                    # update while this fetch was in flight;
+                                    # applying this response could roll it back.
+                                    logger.debug("Dropping polled payload superseded during fetch")
+                                else:
+                                    try:
+                                        await self._handle_feature_update(response)
+                                    except Exception:
+                                        logger.exception("Error handling polled feature update")
+                    delay = backoff_delay(interval, failures) if failures else interval
+                    if failures:
+                        logger.warning(
+                            f"Refresh failed {failures} time(s) in a row, next attempt in {delay:.2f}s"
+                        )
+                    await asyncio.sleep(delay)
             except asyncio.CancelledError:
                 # Clean exit on cancellation
                 raise
@@ -555,14 +600,30 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                 # Ensure we're marked as stopped
                 self._stop_event.set()
 
-        self._refresh_task = asyncio.create_task(refresh_loop())
+        self._poll_config = (interval, bypass_cache)
+        self._poll_task = asyncio.create_task(refresh_loop())
 
-    async def start_feature_refresh(self, strategy: FeatureRefreshStrategy, callback: Optional[Callable[..., Any]] = None) -> None:
-        """Initialize feature refresh based on strategy"""
+    async def start_feature_refresh(
+        self,
+        strategy: FeatureRefreshStrategy,
+        callback: Optional[Callable[..., Any]] = None,
+        polling_interval: Optional[float] = None,
+    ) -> None:
+        """Initialize feature refresh based on strategy.
+
+        `polling_interval` is orthogonal to the strategy rather than another
+        strategy value: with SSE it runs alongside the stream, which is the
+        point — a stream blocked by a proxy is exactly when an app still needs
+        refreshes, and the streaming path cannot tell the difference between
+        "no events yet" and "never connected"."""
         self._refresh_callback = callback
-        
+
         if strategy == FeatureRefreshStrategy.SERVER_SENT_EVENTS:
             await self._start_sse_refresh()
+            if polling_interval is not None:
+                await self._start_http_refresh(polling_interval, bypass_cache=True)
+        elif polling_interval is not None:
+            await self._start_http_refresh(polling_interval, bypass_cache=True)
         else:
             await self._start_http_refresh()
 
@@ -591,19 +652,23 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
             except Exception:
                 logger.exception("Error draining SWR background tasks")
             self._swr_tasks.clear()
-        if self._refresh_task:
-            # Cancel the task
-            self._refresh_task.cancel()
+        # Cancel and await both the SSE lifecycle task and the polling task;
+        # with SSE + polling_interval both are running.
+        for refresh_task in (self._refresh_task, self._poll_task):
+            if refresh_task is None:
+                continue
+            refresh_task.cancel()
             try:
                 # Wait for it to actually finish
-                await self._refresh_task
+                await refresh_task
             except asyncio.CancelledError:
                 pass
             except Exception as e:
                 logger.error(f"Error during refresh task cleanup: {e}")
-            finally:
-                self._refresh_task = None
-                self._backoff.reset()
+        self._refresh_task = None
+        self._poll_task = None
+        self._poll_config = None
+        self._backoff.reset()
         self._stop_event.clear()
 
     async def __aenter__(self) -> "EnhancedFeatureRepository":
@@ -1136,6 +1201,12 @@ class GrowthBookClient:
                 # Only SSE is meaningful in remote-eval mode (the validation
                 # guard already rejects STALE_WHILE_REVALIDATE). None means
                 # "no background refresh; rely on cache TTL".
+                if self.options.polling_interval is not None:
+                    logger.warning(
+                        "polling_interval is ignored in remote-eval mode: payloads are "
+                        "per-user, so there is no global payload to poll for. SSE "
+                        "invalidation flushes the per-user cache instead."
+                    )
                 if self.options.refresh_strategy == FeatureRefreshStrategy.SERVER_SENT_EVENTS:
                     await self._features_repository.start_feature_refresh(
                         self.options.refresh_strategy,
@@ -1162,7 +1233,10 @@ class GrowthBookClient:
 
             # Start feature refresh
             refresh_strategy = self.options.refresh_strategy or FeatureRefreshStrategy.STALE_WHILE_REVALIDATE
-            await self._features_repository.start_feature_refresh(refresh_strategy)
+            await self._features_repository.start_feature_refresh(
+                refresh_strategy,
+                polling_interval=validate_polling_interval(self.options.polling_interval),
+            )
             return True
 
         except Exception as e:
