@@ -736,6 +736,63 @@ Log these to your data warehouse in your tracking callback — along with the `u
 
 Older SDK versions ignore contextual bandit rules entirely and serve the feature's default value.
 
+## Interleaving
+
+Interleaving experiments (GrowthBook Enterprise, in private beta) compare two rankers, e.g. two search or recommendation algorithms. Instead of splitting users between them, `interleave` merges both rankers' lists into one every time a list is shown, and reports which ranker contributed each item. The ranker whose items get more engagement wins, usually with far less traffic than an A/B test needs.
+
+```python
+result = gb.interleave(
+    "search-ranking",
+    # Called once per ranker, with its config from GrowthBook
+    lambda config: search_products(query, config),
+    # What get_list receives while the experiment isn't running
+    fallback_config={"algorithm": "v1"},
+)
+show(result.result)  # in this order
+
+# On a click, or any other engagement with an item of the list
+gb.log_event("Product Clicked", {"item_id": product.id, **result.tracking_props})
+```
+
+With `GrowthBookClient`, pass the user too. `get_list` may be a coroutine function, and both rankers then run concurrently:
+
+```python
+result = await client.interleave("search-ranking", get_list, {"algorithm": "v1"}, user_context)
+```
+
+The synchronous client calls `get_list` for one ranker after the other, on the calling thread.
+
+Optional keyword arguments:
+
+- **ranking_id** (`str`) - One id per query. Reuse it across pages: the same payload and `ranking_id` always give the same order. Defaults to a random UUID.
+- **get_item_id** (`callable`) - Returns an item's id. Defaults to the item itself for strings and numbers, otherwise its `id` key or attribute.
+- **max_items** (`int`) - Caps the returned list
+- **enabled** (`bool`) - Pass `False` to skip interleaving for one call, e.g. when the user picked a sort order
+
+Exposures go to the [tracking plugin](#built-in-tracking-plugin) or event logger as `"Interleave Exposure"` events. To send them to your own warehouse, set `on_interleave_exposure` on `GrowthBook` or `Options` (where it may be a coroutine function). It is called once per interleaved list, with no deduplication:
+
+```python
+def on_interleave_exposure(exposure, user_context):
+    # A JSON-ready dict: timestamp, experimentId, rankingId, hashAttribute, hashValue, items
+    analytics.track(user_context.attributes["id"], "Interleave Exposure", exposure)
+
+gb = GrowthBook(attributes={"id": "user-123"}, on_interleave_exposure=on_interleave_exposure)
+```
+
+Good to know:
+
+- When the user isn't interleaved (`result.in_experiment` is `False`), the first ranker's list is served, or the fallback config's when the experiment isn't in the payload, and nothing is reported. `result.reason` says why, e.g. `"noExperiment"` or `"notTargeted"`.
+- If the second ranker raises, or `get_item_id` does for one of its items, the first ranker's list is served. If the first ranker's list causes the error, `interleave` raises it.
+- Don't re-sort or filter `result.result`, which would break the comparison. Apply filters inside `get_list`.
+
+If your rankers are too slow to run per request, a background job can pre-compute their lists. `get_interleave_rankers()` returns every active experiment's rankers, and `get_interleave_rankers_for_key(key)` those of one experiment. Each has a `key` and the `config` that `get_list` will receive:
+
+```python
+for rankers in gb.get_interleave_rankers().values():
+    for ranker in rankers:
+        warm_cache(ranker.config)
+```
+
 ## Inline Experiments
 
 Instead of declaring all features up-front and referencing them by ids in your code, you can also just run an experiment directly. This is done with the `run` method:

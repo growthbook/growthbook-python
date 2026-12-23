@@ -2280,4 +2280,11 @@ def reduce_payload(
     reduced.pop("contextualBandits", None)
     if _js_truthy(payload.get("contextualBandits")):
         reduced["contextualBandits"] = bandits
+    # An interleaving goes with its feature: without it, everyone would get the
+    # first ranker's list and no exposure would be logged
+    interleavings = payload.get("interleavings")
+    if isinstance(interleavings, dict):
+        reduced["interleavings"] = {
+            key: definition for key, definition in interleavings.items() if "$interleave:" + key in features
+        }
     return reduced

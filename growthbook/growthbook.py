@@ -12,7 +12,7 @@ import warnings
 
 from abc import ABC, abstractmethod
 from dataclasses import replace
-from typing import TYPE_CHECKING, Optional, Any, Set, Tuple, List, Dict, Callable, cast
+from typing import TYPE_CHECKING, Optional, Any, Set, Tuple, List, Dict, Callable, Iterable, cast
 
 from typing_extensions import deprecated
 
@@ -29,6 +29,8 @@ from .common_types import (
     FeatureResult,
     Feature,
     GlobalContext,
+    InterleaveExposure,
+    InterleaveExposureCallback,
     Options,
     Result,
     StackContext,
@@ -40,6 +42,7 @@ from .common_types import (
     TrackingDedupeKey,
     build_remote_eval_payload,
     features_from_dict,
+    interleavings_update,
     tracking_dedupe_key,
     tracking_user_context,
     validate_remote_eval_options,
@@ -60,6 +63,16 @@ if TYPE_CHECKING:
     from urllib3.response import BaseHTTPResponse
 
 from .core import _eval_feature_and_report, _getHashValue, run_experiment
+from .interleave import (
+    EVENT_INTERLEAVE_EXPOSURE,
+    InterleaveCall,
+    InterleaveRanker,
+    InterleaveResult,
+    active_rankers,
+    all_active_rankers,
+    exposure_event,
+    warn_no_consumer,
+)
 from .remote_saved_groups import (
     REMOTE_GROUP_IDS_ATTRIBUTE,
     RemoteSavedGroupsCache,
@@ -732,6 +745,17 @@ class FeatureRepository(object):
                     "Failed to decrypt contextual bandits from GrowthBook API response"
                 )
 
+        if "encryptedInterleavings" in data:
+            if not decryption_key:
+                raise ValueError("Must specify decryption_key")
+            encrypted_interleavings = data.pop("encryptedInterleavings")
+            try:
+                data["interleavings"] = json.loads(decrypt(encrypted_interleavings, decryption_key))
+            except Exception:
+                logger.warning(
+                    "Failed to decrypt interleavings from GrowthBook API response"
+                )
+
         if "encryptedSavedGroups" in data:
             if not decryption_key:
                 raise ValueError("Must specify decryption_key")
@@ -761,6 +785,7 @@ class FeatureRepository(object):
             for k in (
                 "encryptedFeatures",
                 "encryptedContextualBandits",
+                "encryptedInterleavings",
                 "encryptedSavedGroups",
             )
         ):
@@ -957,6 +982,8 @@ class GrowthBook(object):
         # set_remote_group_ids).
         remote_group_ids: Optional[List[str]] = None,
         remoteGroupIds: Optional[List[str]] = None,
+        # Called for every list interleave() drafts
+        on_interleave_exposure: Optional[InterleaveExposureCallback] = None,
     ) -> None:
         remote_eval = remote_eval or remoteEval
         self._remote_group_ids = remote_group_ids if remote_group_ids is not None else remoteGroupIds
@@ -988,6 +1015,7 @@ class GrowthBook(object):
         self._warned_missing_remote_group_ids = False
         self._remote_saved_groups_cache = RemoteSavedGroupsCache()
         self._contextual_bandits = contextual_bandits if contextual_bandits is not None else {}
+        self._interleavings: Dict[str, Any] = {}
         self._api_host = api_host
         self._client_key = client_key
         self._decryption_key = decryption_key
@@ -1006,6 +1034,8 @@ class GrowthBook(object):
             )
         self._trackingCallback: Optional[TrackingCallback] = on_experiment_viewed or trackingCallback
         self._featureUsageCallback: Optional[FeatureUsageCallback] = on_feature_usage
+        self._interleave_exposure_callback = on_interleave_exposure
+        self._warned_no_interleave_consumer = False
         self._skip_all_experiments = skip_all_experiments
 
         self._streaming = streaming
@@ -1109,7 +1139,7 @@ class GrowthBook(object):
         """Apply the sections present in a (decrypted) SDK payload.
 
         Sections absent from the payload are preserved (JS setPayload
-        semantics), and the evaluation context is republished even for
+        semantics; interleavings are the exception, see interleavings_update), and the evaluation context is republished even for
         map-only payloads so a savedGroups/contextualBandits update takes
         effect without waiting for the next features update.
 
@@ -1121,9 +1151,12 @@ class GrowthBook(object):
                 self._saved_groups = data["savedGroups"]
             if "contextualBandits" in data:
                 self._contextual_bandits = data["contextualBandits"]
+            interleavings = interleavings_update(data)
+            if interleavings is not None:
+                self._interleavings = interleavings
             if "features" in data:
                 self.set_features(data["features"])
-            elif "savedGroups" in data or "contextualBandits" in data:
+            elif "savedGroups" in data or "contextualBandits" in data or "interleavings" in data:
                 self._publish_global_context()
 
     def _publish_global_context(self) -> None:
@@ -1137,6 +1170,7 @@ class GrowthBook(object):
             features=self._features,
             saved_groups=self._saved_groups,
             contextual_bandits=self._contextual_bandits,
+            interleavings=self._interleavings,
         )
 
     def set_payload(self, payload: Dict[str, Any]) -> None:
@@ -1383,6 +1417,7 @@ class GrowthBook(object):
             self._trackingCallback = None
             self._featureUsageCallback = None
             self._event_logger = None
+            self._interleave_exposure_callback = None
             self._forcedVariations.clear()
             self._overrides.clear()
             self._groups.clear()
@@ -1582,6 +1617,86 @@ class GrowthBook(object):
 
         self._fireSubscriptions(experiment, result)
         return result
+
+    def interleave(
+        self,
+        key: str,
+        get_list: Callable[[Dict[str, Any]], Iterable[T]],
+        fallback_config: Dict[str, Any],
+        *,
+        ranking_id: Optional[str] = None,
+        enabled: bool = True,
+        get_item_id: Optional[Callable[[T], str]] = None,
+        max_items: Optional[int] = None,
+    ) -> InterleaveResult[T]:
+        """Merge the lists of an interleaving experiment's two rankers into one,
+        and report the impression.
+
+        Args:
+            key: The interleaving experiment's key.
+            get_list: Returns the ranked list for a ranker's config. Called for
+                one ranker after the other when interleaving.
+            fallback_config: The config get_list receives when the experiment
+                isn't in the payload.
+            ranking_id: One id per query or impression. It seeds the draft, so
+                reusing it, e.g. across pages, replays the same list. Defaults
+                to a random UUID.
+            enabled: False skips interleaving for this call, e.g. for a sort the
+                user selected.
+            get_item_id: An item's id. Defaults to the item itself for strings
+                and numbers, otherwise its `id` key or attribute.
+            max_items: Caps the returned list.
+
+        When the user isn't interleaved, one ranker's list is served, nothing is
+        reported and the result's `reason` says why. An error from get_list or
+        get_item_id is raised unless only the second ranker's list caused it."""
+        call: InterleaveCall[T] = InterleaveCall(
+            key, self._get_eval_context(), fallback_config, ranking_id, enabled, get_item_id, max_items,
+        )
+        if not call.drafting:
+            return call.serve(get_list(call.serve_config))
+        first = list(get_list(call.rankers[0].config))
+        try:
+            second = list(get_list(call.rankers[1].config))
+        except Exception as e:
+            return call.ranker_failed(first, e)
+        result, exposure = call.draft(first, second)
+        if exposure is not None:
+            self._report_interleave_exposure(key, exposure, call.user)
+        return result
+
+    def _report_interleave_exposure(
+        self, key: str, exposure: InterleaveExposure, user_context: UserContext,
+    ) -> None:
+        callback, event_logger = self._interleave_exposure_callback, self._event_logger
+        if callback is None and event_logger is None and not self._warned_no_interleave_consumer:
+            self._warned_no_interleave_consumer = True
+            warn_no_consumer(key)
+        event = exposure_event(exposure) if event_logger is not None else {}
+        # Reporting must never break serving
+        if callback is not None:
+            try:
+                callback(exposure, user_context)
+            except Exception:
+                logger.exception("Error in interleave exposure callback")
+        if event_logger is not None:
+            try:
+                event_logger(EVENT_INTERLEAVE_EXPOSURE, event, user_context)
+            except Exception:
+                logger.exception("Error in event logger")
+
+    def get_interleave_rankers(self) -> Dict[str, List[InterleaveRanker]]:
+        """The rankers of every interleaving experiment in the payload, control
+        first, for pre-computing rankings in a background job. Targeting is not
+        evaluated: this is every config that could be served to someone."""
+        self._ensure_fresh_features()
+        return all_active_rankers(self._global_ctx)
+
+    def get_interleave_rankers_for_key(self, key: str) -> List[InterleaveRanker]:
+        """Like get_interleave_rankers, for one experiment. Empty when it isn't
+        in the payload."""
+        self._ensure_fresh_features()
+        return active_rankers(self._global_ctx, key)
 
     def subscribe(self, callback: Callable[[Experiment[Any], Result[Any]], None]) -> Callable[[], None]:
         self._subscriptions.add(callback)

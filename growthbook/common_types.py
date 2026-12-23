@@ -98,6 +98,46 @@ class ContextualBanditAssignment(TypedDict, total=False):
     banditVersion: int
 
 
+# Interleaving payload types. The server ships a top-level "interleavings" map
+# keyed by experiment key, and a "$interleave:<key>" feature with the targeting.
+class InterleavingVariation(TypedDict, total=False):
+    key: Required[str]
+    # Authored in GrowthBook and handed to get_list; opaque to the SDK
+    config: Dict[str, Any]
+
+
+class InterleavingDefinition(TypedDict, total=False):
+    trackingKey: str
+    # Here as well as on the feature's rule, which remote evaluation strips
+    hashAttribute: str
+    seed: str
+    variations: List[InterleavingVariation]
+
+
+class InterleavedItem(TypedDict):
+    """One item of an interleaved list. The names are the ones GrowthBook's
+    analysis reads."""
+    itemId: str
+    # The ranker that drafted the item. Arbitrary for a tie, since both picked it.
+    variation: str
+    position: int
+    # False for ties, for items left after one ranker ran out and for max_items
+    # fills. The analysis only counts competitive items.
+    competitive: bool
+
+
+class InterleaveExposure(TypedDict):
+    """One interleaved impression, ready for json.dumps."""
+    # Milliseconds since the Unix epoch
+    timestamp: int
+    # The experiment's tracking key
+    experimentId: str
+    rankingId: str
+    hashAttribute: str
+    hashValue: str
+    items: List[InterleavedItem]
+
+
 class Experiment(Generic[T]):
     def __init__(
         self,
@@ -603,6 +643,10 @@ FeatureUsageCallback = Callable[[str, "FeatureResult[Any]", UserContext], None]
 # that is silently dropped).
 EventLogger = Callable[[str, Dict[str, Any], UserContext], None]
 
+# Invoked positionally: (exposure, user_context), once per interleaved impression
+# with no deduplication. Synchronous for the same reason as EventLogger.
+InterleaveExposureCallback = Callable[[InterleaveExposure, UserContext], None]
+
 # Async-client callback contracts (Options is consumed by GrowthBookClient):
 # the async client schedules returned awaitables on the running loop, so
 # implementations may be sync (return None) or async (return a coroutine).
@@ -630,6 +674,11 @@ AsyncFeatureUsageCallback = Callable[
 # so implementations may be sync or async.
 AsyncEventLogger = Callable[
     [str, Dict[str, Any], UserContext], Union[None, Awaitable[None]]
+]
+
+
+AsyncInterleaveExposureCallback = Callable[
+    [InterleaveExposure, UserContext], Union[None, Awaitable[None]]
 ]
 
 
@@ -799,6 +848,8 @@ class Options:
     # sticky_bucket_cache_size. Non-positive values disable caching.
     sticky_bucket_cache_ttl: float = 0
     sticky_bucket_cache_size: int = 1000
+    # Called for every list GrowthBookClient.interleave drafts
+    on_interleave_exposure: Optional[AsyncInterleaveExposureCallback] = None
 
 
 @dataclass
@@ -810,6 +861,8 @@ class GlobalContext:
     # dicts (not materialized into classes) like saved_groups; the TypedDict
     # value type documents the wire shape for readers and checkers.
     contextual_bandits: Dict[str, ContextualBanditDefinition] = field(default_factory=dict)
+    # Payload "interleavings" map ({experiment key -> definition})
+    interleavings: Dict[str, InterleavingDefinition] = field(default_factory=dict)
 
 @dataclass
 class EvaluationContext:
@@ -879,6 +932,18 @@ def features_to_dicts(features_data: Optional[Dict[str, Any]]) -> Dict[str, Any]
         else:
             out[key] = feature
     return out
+
+
+def interleavings_update(payload: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """The interleavings a payload sets, or None to keep the current ones.
+
+    The server leaves the section out when no experiment is running, so unlike
+    the other sections, a payload with features but no interleavings clears
+    them. Otherwise a stopped experiment would stay until the process ends."""
+    interleavings = payload.get("interleavings")
+    if isinstance(interleavings, dict):
+        return interleavings
+    return {} if "interleavings" in payload or "features" in payload else None
 
 
 def build_remote_eval_payload(
