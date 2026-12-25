@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 import random
 import logging
 from types import TracebackType
-from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, List, Optional, Tuple, Union, Callable, Awaitable, cast
+from typing import TYPE_CHECKING, Any, AsyncIterator, Dict, Iterable, List, Optional, Tuple, Union, Callable, Awaitable, cast
 from typing import Set
 
 if TYPE_CHECKING:
@@ -20,6 +20,16 @@ from growthbook import FeatureRepository, feature_repo
 from contextlib import asynccontextmanager
 
 from .core import _eval_feature_and_report, _hash_string, _is_hashable, reduce_payload, run_experiment
+from .interleave import (
+    EVENT_INTERLEAVE_EXPOSURE,
+    InterleaveCall,
+    InterleaveRanker,
+    InterleaveResult,
+    active_rankers,
+    all_active_rankers,
+    exposure_event,
+    warn_no_consumer,
+)
 from .remote_saved_groups import (
     RemoteSavedGroupsCache,
     SavedGroupResolver,
@@ -33,6 +43,7 @@ from .common_types import (
     AsyncEventLogger,
     Feature,
     GlobalContext,
+    InterleaveExposure,
     Options,
     PayloadFilters,
     Result,
@@ -46,6 +57,7 @@ from .common_types import (
     build_remote_eval_payload,
     features_from_dict,
     features_to_dicts,
+    interleavings_update,
     snapshot_user_context,
     TrackingBuffer,
     TrackingDedupeKey,
@@ -126,13 +138,15 @@ class FeatureCache:
         self._cache: Dict[str, Dict[str, Any]] = {
             'features': {},
             'savedGroups': {},
-            'contextualBandits': {}
+            'contextualBandits': {},
+            'interleavings': {}
         }
         self._lock = threading.Lock()
 
     def update(self, features: Optional[Dict[str, Any]],
                saved_groups: Optional[Dict[str, Any]] = None,
-               contextual_bandits: Optional[Dict[str, Any]] = None) -> None:
+               contextual_bandits: Optional[Dict[str, Any]] = None,
+               interleavings: Optional[Dict[str, Any]] = None) -> None:
         """Thread-safe update of cache with new API data.
 
         A section passed as None (the payload omitted that key) keeps its
@@ -146,6 +160,8 @@ class FeatureCache:
                 self._cache['savedGroups'] = dict(saved_groups)
             if contextual_bandits is not None:
                 self._cache['contextualBandits'] = dict(contextual_bandits)
+            if interleavings is not None:
+                self._cache['interleavings'] = dict(interleavings)
 
     def get_current_state(self) -> Dict[str, Any]:
         """Get current cache state"""
@@ -153,7 +169,8 @@ class FeatureCache:
             return {
                 "features": dict(self._cache['features']),
                 "savedGroups": self._cache['savedGroups'],
-                "contextualBandits": self._cache['contextualBandits']
+                "contextualBandits": self._cache['contextualBandits'],
+                "interleavings": self._cache['interleavings']
             }
 
 class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
@@ -382,7 +399,8 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         self._feature_cache.update(
             data.get("features"),
             data.get("savedGroups"),
-            data.get("contextualBandits")
+            data.get("contextualBandits"),
+            interleavings_update(data),
         )
 
         # Create a copy of callbacks to avoid modification during iteration
@@ -453,6 +471,7 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                     "encryptedFeatures" in data
                     or "encryptedSavedGroups" in data
                     or "encryptedContextualBandits" in data
+                    or "encryptedInterleavings" in data
                 ):
                     logger.debug("Decrypting SSE payload...")
                     data = self.decrypt_response(data, self._decryption_key)
@@ -729,6 +748,7 @@ class GrowthBookClient:
         self._global_context: Optional[GlobalContext] = None
         self._warned_missing_remote_group_ids = False
         self._remote_saved_groups_cache = RemoteSavedGroupsCache()
+        self._warned_no_interleave_consumer = False
         # The decrypted payload as received, for reduce_payload. Swapped
         # together with _global_context.
         self._payload: Dict[str, Any] = {}
@@ -882,7 +902,7 @@ class GrowthBookClient:
             logger.exception("Error in event logger: %s", e)
 
     async def set_features(self, features: Dict[str, Any]) -> None:
-        await self._feature_update_callback({"features": features})
+        await self._feature_update_callback({"features": features}, keep_interleavings=True)
 
     async def set_payload(self, payload: Dict[str, Any]) -> None:
         """Set features, saved groups, and contextual bandits from a full SDK
@@ -1200,8 +1220,12 @@ class GrowthBookClient:
             stale_ttl=self.options.stale_ttl,
         )
 
-    async def _feature_update_callback(self, features_data: Dict[str, Any]) -> None:
-        """Handle feature updates and manage global context"""
+    async def _feature_update_callback(
+        self, features_data: Dict[str, Any], keep_interleavings: bool = False,
+    ) -> None:
+        """Handle feature updates and manage global context. `keep_interleavings`
+        is for features that didn't come in a payload, whose lack of
+        interleavings says nothing (see interleavings_update)."""
         if not features_data:
             logger.warning("Warning: Received empty features data")
             return
@@ -1223,6 +1247,10 @@ class GrowthBookClient:
             contextual_bandits = features_data.get(
                 "contextualBandits", prev.contextual_bandits if prev else {}
             )
+            interleavings = None if keep_interleavings else interleavings_update(features_data)
+            interleavings_cleared = interleavings is not None and "interleavings" not in features_data
+            if interleavings is None:
+                interleavings = prev.interleavings if prev else {}
 
             # Build a NEW immutable snapshot and swap the reference atomically
             # (single assignment). In-flight evaluations captured the previous
@@ -1230,13 +1258,15 @@ class GrowthBookClient:
             # This is what lets evaluations run without any lock.
             self._global_context = GlobalContext(
                 options=self.options, features=features, saved_groups=saved_groups,
-                contextual_bandits=contextual_bandits
+                contextual_bandits=contextual_bandits, interleavings=interleavings,
             )
             # Plain dicts, so reduce_payload sends Feature objects passed to
             # set_features like the dicts they stand for
             payload = {**self._payload, **features_data}
             if "features" in features_data:
                 payload["features"] = features_to_dicts(features_data["features"])
+            if interleavings_cleared:
+                payload.pop("interleavings", None)
             self._payload = payload
 
     def reduce_payload(
@@ -1395,6 +1425,7 @@ class GrowthBookClient:
                 features=features_from_dict(response.get("features")),
                 saved_groups=response.get("savedGroups") or {},
                 contextual_bandits=response.get("contextualBandits") or {},
+                interleavings=response.get("interleavings") or {},
             )
             return EvaluationContext(
                 user=user_context,
@@ -1507,6 +1538,119 @@ class GrowthBookClient:
         self._fire_subscriptions(experiment, result)
         return result
         
+    async def interleave(
+        self,
+        key: str,
+        get_list: Callable[[Dict[str, Any]], Union[Iterable[T], Awaitable[Iterable[T]]]],
+        fallback_config: Dict[str, Any],
+        user_context: UserContext,
+        *,
+        ranking_id: Optional[str] = None,
+        enabled: bool = True,
+        get_item_id: Optional[Callable[[T], str]] = None,
+        max_items: Optional[int] = None,
+        tracking_buffer: Optional[TrackingBuffer] = None,
+    ) -> InterleaveResult[T]:
+        """Merge the lists of an interleaving experiment's two rankers into one,
+        and report the impression.
+
+        Args:
+            key: The interleaving experiment's key.
+            get_list: Returns the ranked list for a ranker's config. May be a
+                coroutine function, which then runs for both rankers
+                concurrently.
+            fallback_config: The config get_list receives when the experiment
+                isn't in the payload.
+            user_context: The user the list is for.
+            ranking_id: One id per query or impression. It seeds the draft, so
+                reusing it, e.g. across pages, replays the same list. Defaults
+                to a random UUID.
+            enabled: False skips interleaving for this call, e.g. for a sort the
+                user selected.
+            get_item_id: An item's id. Defaults to the item itself for strings
+                and numbers, otherwise its `id` key or attribute.
+            max_items: Caps the returned list.
+            tracking_buffer: Collects the exposures of A/B experiments the
+                interleaving's targeting depends on (see eval_feature).
+
+        When the user isn't interleaved, one ranker's list is served, nothing is
+        reported and the result's `reason` says why. An error from get_list or
+        get_item_id is raised unless only the second ranker's list caused it."""
+        async def fetch(config: Dict[str, Any]) -> List[T]:
+            items = get_list(config)
+            if inspect.isawaitable(items):
+                items = await items
+            return list(items)
+
+        if self._global_context is None:
+            # No payload was ever loaded, e.g. GrowthBook was unreachable at
+            # startup. The list can still be served, with the fallback config.
+            context = EvaluationContext(
+                user=user_context,
+                global_ctx=GlobalContext(options=self.options),
+                stack=StackContext(evaluated_features=set()),
+            )
+        else:
+            context = await self.create_evaluation_context(user_context, tracking_buffer)
+        call: InterleaveCall[T] = InterleaveCall(
+            key, context, fallback_config, ranking_id, enabled, get_item_id, max_items,
+        )
+        if not call.drafting:
+            return call.serve(await fetch(call.serve_config))
+
+        second_task = asyncio.ensure_future(fetch(call.rankers[1].config))
+        try:
+            first = await fetch(call.rankers[0].config)
+            # wait() raises only when this call is cancelled, which awaiting the
+            # task couldn't tell from the ranker's own work being cancelled
+            await asyncio.wait([second_task])
+        except BaseException:
+            # Nothing is left to serve, so don't leave the other ranker running
+            second_task.cancel()
+            await asyncio.gather(second_task, return_exceptions=True)
+            raise
+        error = asyncio.CancelledError() if second_task.cancelled() else second_task.exception()
+        if error is not None:
+            return call.ranker_failed(first, error)
+        result, exposure = call.draft(first, second_task.result())
+        if exposure is not None:
+            self._report_interleave_exposure(key, exposure, call.user)
+        return result
+
+    def _report_interleave_exposure(
+        self, key: str, exposure: InterleaveExposure, user_context: UserContext,
+    ) -> None:
+        callback, event_logger = self.options.on_interleave_exposure, self.options.event_logger
+        if callback is None and event_logger is None and not self._warned_no_interleave_consumer:
+            self._warned_no_interleave_consumer = True
+            warn_no_consumer(key)
+        event = exposure_event(exposure) if event_logger is not None else {}
+        # Reporting must never block or break serving
+        if callback is not None:
+            try:
+                self._run_user_callback(callback, (exposure, user_context), "interleave exposure")
+            except Exception:
+                logger.exception("Error in interleave exposure callback")
+        if event_logger is not None:
+            try:
+                self._run_user_callback(
+                    event_logger, (EVENT_INTERLEAVE_EXPOSURE, event, user_context), "event logger",
+                )
+            except Exception:
+                logger.exception("Error in event logger")
+
+    def get_interleave_rankers(self) -> Dict[str, List[InterleaveRanker]]:
+        """The rankers of every interleaving experiment in the payload, control
+        first, for pre-computing rankings in a background job. Targeting is not
+        evaluated: this is every config that could be served to someone. Empty
+        before initialize() and with remote_eval, whose payloads are per user."""
+        return all_active_rankers(self._global_context)
+
+    def get_interleave_rankers_for_key(self, key: str) -> List[InterleaveRanker]:
+        """Like get_interleave_rankers, for one experiment. Empty when it isn't
+        in the payload."""
+        return active_rankers(self._global_context, key)
+
     async def close(self) -> None:
         """Clean shutdown with proper cleanup"""
         # Let in-flight sticky bucket writes finish (sub-ms typically);

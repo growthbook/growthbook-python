@@ -13,6 +13,8 @@ from growthbook import (
     FeatureRule,
     GrowthBook,
     GrowthBookClient,
+    InterleaveExposure,
+    InterleaveResult,
     JSONValue,
     Options,
     Result,
@@ -131,3 +133,23 @@ gb.set_attributes({"id": "2", "beta": True})
 attrs: Dict[str, Any] = gb.get_attributes()
 unsubscribe = gb.subscribe(lambda experiment, result: None)
 unsubscribe()
+
+
+# Interleaving: the result's item type is inferred from get_list.
+def rank_ids(config: Dict[str, Any]) -> List[str]: return []
+async def rank_ids_async(config: Dict[str, Any]) -> List[str]: return []
+def on_exposure(exposure: InterleaveExposure, user_context: UserContext) -> None: ...
+async def on_exposure_async(exposure: InterleaveExposure, user_context: UserContext) -> None: ...
+
+
+GrowthBook(on_interleave_exposure=on_exposure)
+Options(on_interleave_exposure=on_exposure)
+Options(on_interleave_exposure=on_exposure_async)
+ranked: InterleaveResult[str] = gb.interleave("search", rank_ids, {"v": 1}, get_item_id=lambda item: item.upper())
+top: str = ranked.result[0]
+
+
+async def _async_interleave() -> None:
+    ctx = UserContext(attributes={"id": "1"})
+    from_sync: InterleaveResult[str] = await client.interleave("search", rank_ids, {"v": 1}, ctx)
+    from_async: InterleaveResult[str] = await client.interleave("search", rank_ids_async, {"v": 1}, ctx)
