@@ -881,6 +881,11 @@ def _experiment_fallback_attribute(
         return experiment.fallbackAttribute
     return None
 
+def _hash_version(hashVersion: Optional[int], eval_context: EvaluationContext) -> int:
+    """A rule's or experiment's own hashVersion, else the configured default."""
+    return hashVersion or eval_context.global_ctx.options.default_hash_version or 1
+
+
 def _isIncludedInRollout(
     seed: str,
     eval_context: EvaluationContext,
@@ -900,7 +905,7 @@ def _isIncludedInRollout(
     if hash_value == "":
         return False
 
-    n = gbhash(seed, hash_value, hashVersion or 1)
+    n = gbhash(seed, hash_value, _hash_version(hashVersion, eval_context))
     if n is None:
         return False
 
@@ -1783,7 +1788,9 @@ def _run_experiment(experiment: Experiment[Any],
 
     # 9. Get bucket ranges and choose variation
     n = gbhash(
-        experiment.seed or experiment.key, hashValue, experiment.hashVersion or 1
+        experiment.seed or experiment.key,
+        hashValue,
+        _hash_version(experiment.hashVersion, evalContext),
     )
     if n is None:
         logger.warning(
