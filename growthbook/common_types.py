@@ -13,6 +13,7 @@ from typing import (
     Dict,
     Generic,
     List,
+    Mapping,
     NoReturn,
     Optional,
     Protocol,
@@ -21,6 +22,7 @@ from typing import (
     Union,
     Set,
     Tuple,
+    cast,
 )
 from enum import Enum
 from abc import ABC, abstractmethod
@@ -575,6 +577,30 @@ class UserContext:
     # __gb_remoteGroupIds attribute, over any value the attributes set for it.
     remote_group_ids: Optional[List[str]] = None
 
+    def __post_init__(self) -> None:
+        # The field is a dict, but any mapping may be passed in (see __init__
+        # below). Checked inline: this runs for every evaluation's context.
+        attributes: Mapping[str, Any] = self.attributes
+        if not isinstance(attributes, dict):
+            self.attributes = attributes_dict(attributes)
+
+    if TYPE_CHECKING:
+        # What checkers see in place of the generated __init__, which this
+        # must mirror: the same parameters, except that attributes takes any
+        # mapping, so an app's TypedDict is accepted.
+        def __init__(
+            self,
+            url: str = "",
+            attributes: Mapping[str, Any] = ...,
+            groups: Dict[str, str] = ...,
+            forced_variations: Dict[str, Any] = ...,
+            forced_features: Dict[str, Any] = ...,
+            overrides: Dict[str, Any] = ...,
+            sticky_bucket_assignment_docs: Dict[str, Any] = ...,
+            skip_all_experiments: bool = False,
+            remote_group_ids: Optional[List[str]] = None,
+        ) -> None: ...
+
 
 class TrackingCallback(Protocol):
     """Callback invoked when a user is assigned to an experiment variation.
@@ -631,6 +657,16 @@ AsyncFeatureUsageCallback = Callable[
 AsyncEventLogger = Callable[
     [str, Dict[str, Any], UserContext], Union[None, Awaitable[None]]
 ]
+
+
+def attributes_dict(attributes: Mapping[str, Any]) -> Dict[str, Any]:
+    """Attributes as the dict that evaluation reads. A dict, which is what a
+    TypedDict is, comes back as is, so the caller's later changes to it still
+    apply. Any other mapping is copied: targeting conditions don't match
+    against one."""
+    if isinstance(attributes, dict) or not isinstance(attributes, Mapping):
+        return cast(Dict[str, Any], attributes)
+    return dict(attributes)
 
 
 def snapshot_attributes(attributes: Dict[str, Any]) -> Dict[str, Any]:
