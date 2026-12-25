@@ -122,10 +122,7 @@ class InMemoryFeatureCache(AbstractFeatureCache):
         return None
 
     def set(self, key: str, value: Dict[str, Any], ttl: int) -> None:
-        if key in self.cache:
-            self.cache[key].update(value)
-        else:
-            self.cache[key] = CacheEntry(value, ttl)
+        self.cache[key] = CacheEntry(value, ttl)
 
     def clear(self) -> None:
         self.cache.clear()
