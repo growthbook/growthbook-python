@@ -1387,6 +1387,7 @@ class GrowthBook(object):
             self._groups = {}
             self._attributes = {}
             self._user_ctx.groups = self._groups
+            self._sync_user_ctx_from_instance()
             self._features.clear()
             logger.debug("GrowthBook instance destroyed successfully")
         except Exception as e:
