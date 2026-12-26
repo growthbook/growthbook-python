@@ -1828,3 +1828,21 @@ async def test_reduce_payload_keeps_zero_coverage():
             assert reduced["features"][key]["rules"] == [{"force": True, "coverage": 0, "hashVersion": 1}]
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_groups, experiment_groups, expected", [
+    ({}, ["internal"], False),
+    ({"beta": True}, ["internal", "beta"], True),
+])
+async def test_user_without_an_entry_for_a_group_is_not_in_it(user_groups, experiment_groups, expected):
+    client = GrowthBookClient()
+    try:
+        await client.set_features({})
+        result = await client.run(
+            Experiment(key="my-test", variations=[0, 1], groups=experiment_groups),
+            UserContext(attributes={"id": "123"}, groups=user_groups),
+        )
+        assert result.inExperiment is expected
+    finally:
+        await client.close()

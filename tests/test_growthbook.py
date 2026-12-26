@@ -1128,6 +1128,21 @@ def test_filters_user_groups():
     gb.destroy()
 
 
+@pytest.mark.parametrize("user_groups, experiment_groups, expected", [
+    ({}, ["internal"], False),
+    ({"beta": True}, ["internal"], False),
+    ({"beta": True}, ["internal", "beta"], True),
+    ({"beta": True}, ["beta", "internal"], True),
+])
+def test_user_without_an_entry_for_a_group_is_not_in_it(user_groups, experiment_groups, expected):
+    gb = GrowthBook(attributes={"id": "123"}, groups=user_groups)
+    try:
+        result = gb.run(Experiment(key="my-test", variations=[0, 1], groups=experiment_groups))
+        assert result.inExperiment is expected
+    finally:
+        gb.destroy()
+
+
 def test_runs_custom_include_callback():
     gb = GrowthBook(user={"id": "1"})
     assert (

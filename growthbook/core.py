@@ -1761,7 +1761,7 @@ def _run_experiment(experiment: Experiment[Any],
             expGroups = evalContext.user.groups or {}
             matched = False
             for group in experiment.groups:
-                if expGroups[group]:
+                if expGroups.get(group):
                     matched = True
             if not matched:
                 logger.debug(
