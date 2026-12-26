@@ -3169,5 +3169,6 @@ def test_destroyed_instance_forgets_the_user():
     )
     gb.destroy()
 
-    user = gb._get_eval_context().user
+    # Not through _get_eval_context(), which would refresh the context first
+    user = gb._user_ctx
     assert (user.attributes, user.groups, user.forced_variations, user.overrides) == ({}, {}, {}, {})
