@@ -1867,7 +1867,11 @@ def _run_experiment(experiment: Experiment[Any],
                 # the write off the event loop, fire-and-forget).
                 evalContext.save_sticky_bucket_doc(doc)
             else:
-                result_ = evalContext.global_ctx.options.sticky_bucket_service.save_assignments(doc)
+                result_ = None
+                try:
+                    result_ = evalContext.global_ctx.options.sticky_bucket_service.save_assignments(doc)
+                except Exception:
+                    logger.exception("Sticky bucket save failed")
                 if inspect.iscoroutine(result_):
                     # Async service without client wiring: never awaited here
                     # (this code is synchronous). Close it to avoid a

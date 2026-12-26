@@ -1,4 +1,5 @@
 import copy
+import logging
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock, patch
 
@@ -101,3 +102,28 @@ async def test_fallback_assignment_is_saved_to_an_existing_doc_async():
 
     assert first.value == "new"
     assert service.saves == [SAVED]
+
+
+def test_a_failing_save_does_not_break_the_experiment(caplog):
+    service = make_service()
+    tracked: List[str] = []
+
+    def fail(doc: Dict[str, Any]) -> None:
+        raise ConnectionError("store is down")
+
+    service.save_assignments = fail  # type: ignore[method-assign]
+    gb = GrowthBook(
+        attributes={"id": "1", "deviceId": "d1"},
+        sticky_bucket_service=service,
+        sticky_bucket_identifier_attributes=["id", "deviceId"],
+        on_experiment_viewed=lambda experiment, result, user_context=None: tracked.append(result.value),
+    )
+    gb.refresh_sticky_buckets()
+    try:
+        with caplog.at_level(logging.ERROR):
+            assert gb.run(make_experiment()).value == "new"
+    finally:
+        gb.destroy()
+
+    assert tracked == ["new"]
+    assert "Sticky bucket save failed" in caplog.text
