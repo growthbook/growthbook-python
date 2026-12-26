@@ -1380,10 +1380,13 @@ class GrowthBook(object):
             self._trackingCallback = None
             self._featureUsageCallback = None
             self._event_logger = None
-            self._forcedVariations.clear()
-            self._overrides.clear()
-            self._groups.clear()
-            self._attributes.clear()
+            # These dicts are the caller's own, who may use them again or share
+            # them between instances, so let go of them instead of clearing them
+            self._forcedVariations = {}
+            self._overrides = {}
+            self._groups = {}
+            self._attributes = {}
+            self._user_ctx.groups = self._groups
             self._features.clear()
             logger.debug("GrowthBook instance destroyed successfully")
         except Exception as e:
