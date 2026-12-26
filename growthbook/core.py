@@ -1522,7 +1522,9 @@ def _get_sticky_bucket_assignments(evalContext: EvaluationContext,
     resolved_attr, hashValue = _getHashValue(attr=attr, eval_context=evalContext)
     key = f"{resolved_attr}||{hashValue}"
     if key in evalContext.user.sticky_bucket_assignment_docs:
-        merged = evalContext.user.sticky_bucket_assignment_docs[key].get("assignments", {})
+        # Copy: merging the fallback into the stored doc would make the new
+        # assignment look already saved, so it would never be persisted.
+        merged = dict(evalContext.user.sticky_bucket_assignment_docs[key].get("assignments", {}))
 
     # Search for docs stored for fallback attribute
     if fallback:
@@ -1865,7 +1867,11 @@ def _run_experiment(experiment: Experiment[Any],
                 # the write off the event loop, fire-and-forget).
                 evalContext.save_sticky_bucket_doc(doc)
             else:
-                result_ = evalContext.global_ctx.options.sticky_bucket_service.save_assignments(doc)
+                result_ = None
+                try:
+                    result_ = evalContext.global_ctx.options.sticky_bucket_service.save_assignments(doc)
+                except Exception:
+                    logger.exception("Sticky bucket save failed")
                 if inspect.iscoroutine(result_):
                     # Async service without client wiring: never awaited here
                     # (this code is synchronous). Close it to avoid a
