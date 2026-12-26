@@ -3114,3 +3114,60 @@ def test_experiment_disable_sticky_bucketing_clears_fallback_attribute():
     d = exp.to_dict()
     assert d["disableStickyBucketing"] is True
     assert "fallbackAttribute" not in d
+
+
+PRO_FEATURES = {
+    "new-checkout": {"defaultValue": False, "rules": [{"condition": {"plan": "pro"}, "force": True}]},
+}
+
+
+def test_destroy_does_not_empty_the_callers_dicts():
+    attributes = {"id": "123", "plan": "pro"}
+    groups = {"beta": True}
+    forced_variations = {"my-test": 1}
+    overrides = {"my-test": {"coverage": 0.5}}
+    gb = GrowthBook(
+        attributes=attributes, groups=groups, forced_variations=forced_variations, overrides=overrides,
+    )
+    gb.destroy()
+
+    assert attributes == {"id": "123", "plan": "pro"}
+    assert groups == {"beta": True}
+    assert forced_variations == {"my-test": 1}
+    assert overrides == {"my-test": {"coverage": 0.5}}
+
+
+def test_destroy_does_not_empty_dicts_passed_to_setters():
+    attributes = {"id": "123", "plan": "pro"}
+    forced_variations = {"my-test": 1}
+    gb = GrowthBook()
+    gb.set_attributes(attributes)
+    gb.set_forced_variations(forced_variations)
+    gb.destroy()
+
+    assert attributes == {"id": "123", "plan": "pro"}
+    assert forced_variations == {"my-test": 1}
+
+
+def test_destroy_does_not_affect_another_instance_with_the_same_attributes():
+    attributes = {"id": "123", "plan": "pro"}
+    first = GrowthBook(attributes=attributes, features=PRO_FEATURES)
+    second = GrowthBook(attributes=attributes, features=PRO_FEATURES)
+    try:
+        first.destroy()
+        assert second.is_on("new-checkout") is True
+    finally:
+        second.destroy()
+
+
+def test_destroyed_instance_forgets_the_user():
+    gb = GrowthBook(
+        attributes={"id": "123", "plan": "pro"},
+        groups={"beta": True},
+        forced_variations={"my-test": 1},
+        overrides={"my-test": {"coverage": 0.5}},
+    )
+    gb.destroy()
+
+    user = gb._get_eval_context().user
+    assert (user.attributes, user.groups, user.forced_variations, user.overrides) == ({}, {}, {}, {})
