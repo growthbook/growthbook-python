@@ -3,12 +3,20 @@ import pytest_asyncio
 import asyncio
 import os
 import sys
+from growthbook.growthbook import feature_repo
 from growthbook.growthbook_client import EnhancedFeatureRepository, SingletonMeta
 
 # Only define the event_loop_policy fixture, and let pytest-asyncio handle event_loop
 @pytest.fixture(scope="session")
 def event_loop_policy():
     return asyncio.get_event_loop_policy()
+
+@pytest.fixture(autouse=True)
+def reset_feature_repo_subscriptions():
+    """The sync feature_repo is process-wide: drop callbacks and streams left
+    by a test so its instances don't receive the next test's payloads."""
+    yield
+    feature_repo._reset_subscriptions()
 
 @pytest.fixture(autouse=True)
 def reset_singleton():

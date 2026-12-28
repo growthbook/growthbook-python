@@ -33,8 +33,8 @@ DEFAULT_BODY = {"features": {"flag1": {"defaultValue": True}}, "savedGroups": {}
 def _reset_repo():
     """Clear shared singleton repo state between tests."""
     feature_repo.clear_cache()
-    # Drop registered callbacks so prior test instances don't fire on new ones
-    feature_repo._feature_update_callbacks = []
+    # Drop callbacks and streams so prior test instances don't fire on new ones
+    feature_repo._reset_subscriptions()
     # Drop ETag entries from prior CDN-mode tests
     feature_repo._etag_cache.clear()
 

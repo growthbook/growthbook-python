@@ -146,7 +146,7 @@ def _reset_state() -> None:
     SingletonMeta._instances.clear()
     feature_repo.clear_cache()
     feature_repo._etag_cache.clear()
-    feature_repo._feature_update_callbacks = []
+    feature_repo._reset_subscriptions()
     COUNTER.reset()
 
 
