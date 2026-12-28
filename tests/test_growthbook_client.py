@@ -145,9 +145,14 @@ async def test_initialization_for_failure(mock_options):
     with patch('growthbook.growthbook_client.EnhancedFeatureRepository.load_features_async') as mock_load:
         mock_load.side_effect = Exception("Network error")
         client = GrowthBookClient(mock_options)
-        success = await client.initialize()
-        assert success == False
-        assert mock_load.call_count == 1
+        try:
+            success = await client.initialize()
+            assert success == False
+            assert mock_load.call_count == 1
+            # The refresh loop still starts so the client can recover
+            assert client._features_repository._refresh_task is not None
+        finally:
+            await client.close()
 
 @pytest.mark.asyncio
 async def test_sse_connection_lifecycle(mock_options, mock_features_response):
