@@ -306,15 +306,15 @@ gb.update_attributes({"plan": "pro"})       # shallow merge, keeps "id"
 gb.set_url("https://example.com/pricing")
 gb.set_forced_variations({"my-experiment": 1})
 
-# Per-user tracking, overriding Options.on_experiment_viewed for this user only.
+# Per-user tracking, called in addition to Options.on_experiment_viewed.
 # Same contract as that option: invoked by keyword, and may be async.
 def log_exposure(*, experiment, result, user_context):
     ...
 
 gb.set_tracking_callback(log_exposure)
 
-# Same override/fallback contract for feature usage, against
-# Options.on_feature_usage. Invoked positionally, and may be async.
+# The same for feature usage, in addition to Options.on_feature_usage.
+# Invoked positionally, and may be async.
 gb.set_feature_usage_callback(lambda key, result, user_context: record(key))
 
 if await gb.is_on("pro-feature"):
@@ -338,6 +338,10 @@ return {"trackingCalls": buffer.get_calls()}
 The context is bound by reference, not copied — the setters write back to the
 object you passed in. Scope one handle to one user: the same rule as above
 applies, since the bound context also accumulates sticky bucket assignments.
+
+Exposures are deduplicated per client, not per handle: a tracking callback set
+in a later request doesn't get an exposure that an earlier request already
+tracked for the same user.
 
 `set_forced_features()` is only honored in remote-eval mode, where the values
 ship to the proxy in the eval payload; local evaluation ignores them. Use

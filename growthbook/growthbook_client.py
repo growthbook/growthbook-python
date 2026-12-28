@@ -50,7 +50,6 @@ from .common_types import (
     features_to_dicts,
     snapshot_user_context,
     TrackingBuffer,
-    TrackingDedupeKey,
     tracking_dedupe_key,
     tracking_user_context,
     validate_remote_eval_options,
@@ -766,8 +765,8 @@ class UserScopedGrowthBook:
     def set_tracking_callback(
         self, callback: Optional[AsyncTrackingCallback]
     ) -> None:
-        """Override the client-level experiment tracking callback for this user.
-        Pass None to fall back to `Options.on_experiment_viewed`.
+        """Set an experiment tracking callback for this user, called in addition
+        to `Options.on_experiment_viewed`. Pass None to remove it.
 
         Same contract as `Options.on_experiment_viewed`: invoked by keyword, so
         the parameters must be named experiment/result/user_context, and may be
@@ -777,8 +776,8 @@ class UserScopedGrowthBook:
     def set_feature_usage_callback(
         self, callback: Optional[AsyncFeatureUsageCallback]
     ) -> None:
-        """Override the client-level feature usage callback for this user.
-        Pass None to fall back to `Options.on_feature_usage`.
+        """Set a feature usage callback for this user, called in addition to
+        `Options.on_feature_usage`. Pass None to remove it.
 
         Same contract as that option: invoked positionally with
         (key, result, user_context) and may be async."""
@@ -813,7 +812,7 @@ class GrowthBookClient:
                 )
         
         # Thread-safe tracking state
-        self._tracked: Dict[TrackingDedupeKey, bool] = {}  # Access only within async context
+        self._tracked: Dict[Tuple[str, ...], bool] = {}  # Access only within async context
         self._tracked_lock = threading.Lock()
         
         # Thread-safe subscription management
@@ -929,16 +928,20 @@ class GrowthBookClient:
     def _track(self, experiment: Experiment[Any], result: Result[Any], user_context: UserContext) -> None:
         """Thread-safe tracking implementation.
 
-        A per-user callback on the UserContext (set via
-        UserScopedGrowthBook.set_tracking_callback) takes precedence over the
-        client-level Options.on_experiment_viewed."""
+        Calls Options.on_experiment_viewed and then the per-user callback on
+        the UserContext (set via UserScopedGrowthBook.set_tracking_callback),
+        like the JS SDK. They are deduped separately, so when one fails and is
+        retried, the other doesn't get the same exposure twice."""
+        key = tracking_dedupe_key(experiment, result)
+        self._track_with(self.options.on_experiment_viewed, key, experiment, result, user_context)
         # getattr: duck-typed user contexts predate the field
-        callback = getattr(user_context, "tracking_callback", None) or self.options.on_experiment_viewed
+        self._track_with(getattr(user_context, "tracking_callback", None), ("user", *key),
+                         experiment, result, user_context)
+
+    def _track_with(self, callback: Optional[AsyncTrackingCallback], key: Tuple[str, ...],
+                    experiment: Experiment[Any], result: Result[Any], user_context: UserContext) -> None:
         if not callback:
             return
-
-        # Create unique key for this tracking event
-        key = tracking_dedupe_key(experiment, result)
 
         with self._tracked_lock:
             if not self._tracked.get(key):
@@ -970,7 +973,7 @@ class GrowthBookClient:
                 except Exception:
                     logger.exception("Error in tracking callback")
 
-    def _untrack(self, key: TrackingDedupeKey) -> None:
+    def _untrack(self, key: Tuple[str, ...]) -> None:
         with self._tracked_lock:
             self._tracked.pop(key, None)
 
@@ -1640,28 +1643,23 @@ class GrowthBookClient:
         return _eval_feature_and_report(key, context)
 
     def _feature_usage(self, key: str, result: FeatureResult[Any], user_context: UserContext) -> None:
-        """A per-user callback on the UserContext (set via
-        UserScopedGrowthBook.set_feature_usage_callback) takes precedence over
-        the client-level Options.on_feature_usage — same contract as
-        _track."""
-        callback = (
-            getattr(user_context, "feature_usage_callback", None)
-            or self.options.on_feature_usage
-        )
-        if not callback:
-            return
-        try:
-            self._run_user_callback(
-                callback,
-                # Fire-time snapshot: core passes evalContext.user, which may
-                # be the caller's own context (plain CDN evals skip the
-                # boundary copy), and this callback can run deferred on the
-                # event loop.
-                (key, result, tracking_user_context(user_context)),
-                "feature usage",
-            )
-        except Exception:
-            logger.exception("Error in feature usage callback")
+        """Calls Options.on_feature_usage and then the per-user callback on the
+        UserContext (set via UserScopedGrowthBook.set_feature_usage_callback)."""
+        for callback in (self.options.on_feature_usage, getattr(user_context, "feature_usage_callback", None)):
+            if not callback:
+                continue
+            try:
+                self._run_user_callback(
+                    callback,
+                    # Fire-time snapshot: core passes evalContext.user, which may
+                    # be the caller's own context (plain CDN evals skip the
+                    # boundary copy), and this callback can run deferred on the
+                    # event loop.
+                    (key, result, tracking_user_context(user_context)),
+                    "feature usage",
+                )
+            except Exception:
+                logger.exception("Error in feature usage callback")
 
     async def is_on(
         self, key: str, user_context: UserContext, *,

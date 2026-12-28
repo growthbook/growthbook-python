@@ -2035,8 +2035,8 @@ async def test_scoped_instance_binds_context_by_reference(scoped_client):
 
 
 @pytest.mark.asyncio
-async def test_per_user_tracking_callback_overrides_client_level(mock_options):
-    """A per-user callback wins; users without one fall back to the client's."""
+async def test_per_user_tracking_callback_is_called_after_client_level(mock_options):
+    """Both callbacks are called; users without one only use the client's."""
     client_level = []
 
     # Tracking callbacks are invoked by keyword, so the parameter names are
@@ -2066,18 +2066,20 @@ async def test_per_user_tracking_callback_overrides_client_level(mock_options):
             await scoped.eval_feature("exp-feature")
 
             assert per_user == [("1", "scoped-exp")]
-            assert client_level == []
+            assert client_level == [("1", "scoped-exp")]
 
             # A second user with no per-user callback uses the client-level one.
             other = client.create_scoped_instance(UserContext(attributes={"id": "2"}))
             await other.eval_feature("exp-feature")
-            assert client_level == [("2", "scoped-exp")]
+            assert client_level == [("1", "scoped-exp"), ("2", "scoped-exp")]
+            assert per_user == [("1", "scoped-exp")]
 
-            # Clearing it falls back too.
+            # Clearing it leaves only the client-level one.
             scoped.set_tracking_callback(None)
-            third = client.create_scoped_instance(UserContext(attributes={"id": "3"}))
-            await third.eval_feature("exp-feature")
-            assert [uid for uid, _ in client_level] == ["2", "3"]
+            scoped.set_attributes({"id": "3"})
+            await scoped.eval_feature("exp-feature")
+            assert [uid for uid, _ in client_level] == ["1", "2", "3"]
+            assert per_user == [("1", "scoped-exp")]
         finally:
             await client.close()
 
@@ -2211,9 +2213,8 @@ async def test_scoped_preload_remote_eval_is_noop_without_remote_eval(scoped_cli
 
 
 @pytest.mark.asyncio
-async def test_per_user_feature_usage_callback_overrides_client_level(mock_options):
-    """Mirrors the tracking callback contract: the per-user sink wins, and
-    users without one fall back to the client-level callback."""
+async def test_per_user_feature_usage_callback_is_called_with_client_level(mock_options):
+    """Both callbacks are called; users without one only use the client's."""
     client_level = []
     mock_options.on_feature_usage = lambda key, result, ctx: client_level.append(
         (ctx.attributes["id"], key)
@@ -2238,17 +2239,18 @@ async def test_per_user_feature_usage_callback_overrides_client_level(mock_optio
             await scoped.get_feature_value("flag", 0)
 
             assert per_user == [("1", "flag")]
-            assert client_level == []
+            assert client_level == [("1", "flag")]
 
-            # A user without one falls back to the client-level callback.
+            # A user without one only uses the client-level callback.
             other = client.create_scoped_instance(UserContext(attributes={"id": "2"}))
             await other.get_feature_value("flag", 0)
-            assert client_level == [("2", "flag")]
+            assert client_level == [("1", "flag"), ("2", "flag")]
 
-            # Clearing it falls back too.
+            # Clearing it leaves only the client-level one.
             scoped.set_feature_usage_callback(None)
             await scoped.get_feature_value("flag", 0)
-            assert [uid for uid, _ in client_level] == ["2", "1"]
+            assert [uid for uid, _ in client_level] == ["1", "2", "1"]
+            assert per_user == [("1", "flag")]
         finally:
             await client.close()
 
@@ -2277,3 +2279,68 @@ async def test_per_user_feature_usage_callback_without_client_level():
             assert seen == ["flag"]
         finally:
             await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["client", "user"])
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_failing_tracking_callback_does_not_affect_the_other(scoped_client, failing, is_async):
+    """Only the callback that failed gets the exposure again."""
+    calls = {"client": 0, "user": 0}
+
+    def make_callback(name):
+        def record(*, experiment, result, user_context):
+            calls[name] += 1
+            if name == failing and calls[name] == 1:
+                raise RuntimeError("sink is down")
+
+        async def record_async(**kwargs):
+            record(**kwargs)
+
+        return record_async if is_async else record
+
+    scoped_client.options.on_experiment_viewed = make_callback("client")
+    scoped = scoped_client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+    scoped.set_tracking_callback(make_callback("user"))
+
+    for _ in range(3):
+        await scoped.eval_feature("exp-feature")
+        await asyncio.sleep(0.01)  # let async callbacks finish
+
+    assert calls == {"client": 1, "user": 1, failing: 2}
+
+
+@pytest.mark.asyncio
+async def test_failing_feature_usage_callback_does_not_affect_the_other(scoped_client):
+    seen = []
+
+    def failing_callback(key, result, user_context):
+        raise RuntimeError("sink is down")
+
+    scoped_client.options.on_feature_usage = failing_callback
+    scoped = scoped_client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+    scoped.set_feature_usage_callback(lambda key, result, user_context: seen.append(key))
+    await scoped.is_on("pro-only")
+
+    assert seen == ["pro-only"]
+
+
+@pytest.mark.asyncio
+async def test_tracking_plugin_records_users_with_their_own_callback(scoped_client):
+    """The plugin installs itself as the client-level callback."""
+    from growthbook.plugins import GrowthBookTrackingPlugin
+
+    plugin = GrowthBookTrackingPlugin(ingestor_host="https://localhost.example")
+    seen = []
+    with patch.object(plugin, "_track_experiment_viewed") as record:
+        plugin.initialize(scoped_client)
+        try:
+            scoped = scoped_client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+            scoped.set_tracking_callback(lambda **kwargs: seen.append(kwargs["experiment"].key))
+            await scoped.run(Experiment(key="direct", variations=["a", "b"]))
+        finally:
+            with patch.object(plugin, "_send_events"):
+                plugin.cleanup()
+
+    record.assert_called_once()
+    assert seen == ["direct"]
