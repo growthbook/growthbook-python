@@ -1005,7 +1005,8 @@ def _urlIsValid(url: Optional[str], pattern: str) -> bool:
         if r.search(pathOnly):
             return True
         return False
-    except Exception:
+    except Exception as e:
+        logger.warning("Invalid experiment URL regex %r: %s", pattern, e)
         return True
 
 def getEqualWeights(numVariations: int) -> List[float]:
