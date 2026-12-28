@@ -148,10 +148,7 @@ class InMemoryFeatureCache(AbstractFeatureCache):
 
     def set(self, key: str, value: Dict[str, Any], ttl: int) -> None:
         with self._lock:
-            if key in self.cache:
-                self.cache[key].update(value)
-            else:
-                self.cache[key] = CacheEntry(value, ttl)
+            self.cache[key] = CacheEntry(value, ttl)
 
     def clear(self) -> None:
         with self._lock:
@@ -1513,10 +1510,14 @@ class GrowthBook(object):
             self._trackingCallback = None
             self._featureUsageCallback = None
             self._event_logger = None
-            self._forcedVariations.clear()
-            self._overrides.clear()
-            self._groups.clear()
-            self._attributes.clear()
+            # These dicts are the caller's own, who may use them again or share
+            # them between instances, so let go of them instead of clearing them
+            self._forcedVariations = {}
+            self._overrides = {}
+            self._groups = {}
+            self._attributes = {}
+            self._user_ctx.groups = self._groups
+            self._sync_user_ctx_from_instance()
             self._features.clear()
             logger.debug("GrowthBook instance destroyed successfully")
         except Exception as e:

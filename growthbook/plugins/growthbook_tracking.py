@@ -379,8 +379,23 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
         if not events or not self._client_key:
             return
 
+        # Serialize per event so a non-JSON value (datetime, UUID, NaN, ...)
+        # drops only its own event, never the batch (same as TrackingBuffer).
+        serialized: List[str] = []
+        for event in events:
+            try:
+                serialized.append(json.dumps(event, allow_nan=False))
+            except Exception as e:
+                self.logger.error(
+                    "Dropped event %r that cannot be JSON-serialized: %s",
+                    event.get("event_name"),
+                    e,
+                )
+        if not serialized:
+            return
+
         url = f"{self.ingestor_host}/track?client_key={self._client_key}"
-        body = json.dumps(events)
+        body = f"[{', '.join(serialized)}]"
 
         try:
             response = requests.post(
@@ -394,12 +409,12 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
                 timeout=30,
             )
             if response.status_code == 200:
-                self.logger.debug("Sent %d event(s) to ingestor", len(events))
+                self.logger.debug("Sent %d event(s) to ingestor", len(serialized))
             else:
                 self.logger.warning(
                     "Ingestor returned HTTP %s for %d event(s)",
                     response.status_code,
-                    len(events),
+                    len(serialized),
                 )
         except Exception as e:
             self.logger.error("Failed to send events: %s", e)

@@ -1368,7 +1368,8 @@ async def test_async_user_callbacks_are_scheduled_and_drained():
 
 
 @pytest.mark.asyncio
-async def test_failed_async_tracking_callback_is_retried():
+@pytest.mark.parametrize("first_error", [RuntimeError, asyncio.CancelledError])
+async def test_failed_async_tracking_callback_is_retried(first_error):
     """An async on_experiment_viewed that fails must be un-deduped so the
     impression fires again on the next eval (parity with sync callbacks,
     whose exceptions also leave the event unmarked)."""
@@ -1377,7 +1378,7 @@ async def test_failed_async_tracking_callback_is_retried():
     async def flaky_tracker(experiment, result, user_context):
         calls.append(experiment.key)
         if len(calls) == 1:
-            raise RuntimeError("collector down")
+            raise first_error("collector down")
 
     EnhancedFeatureRepository._instances = {}
     opts = Options(
@@ -1411,6 +1412,53 @@ async def test_failed_async_tracking_callback_is_retried():
             while client._callback_tasks:
                 await asyncio.gather(*list(client._callback_tasks), return_exceptions=True)
             assert calls == ["exp", "exp"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("started", [True, False])
+async def test_externally_cancelled_async_tracking_callback_is_retried(started):
+    """A tracking task cancelled from outside (loop shutdown, task-group
+    teardown) must be un-deduped, whether or not the coroutine had started."""
+    calls = []
+    release = asyncio.Event()
+
+    async def tracker(experiment, result, user_context):
+        calls.append(experiment.key)
+        await release.wait()
+
+    EnhancedFeatureRepository._instances = {}
+    opts = Options(
+        api_host="https://localhost.growthbook.io",
+        client_key="test-key",
+        on_experiment_viewed=tracker,
+    )
+
+    with patch('growthbook.FeatureRepository.load_features_async',
+               new_callable=AsyncMock, return_value=STICKY_WRITE_FEATURES), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.start_feature_refresh',
+               new_callable=AsyncMock), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.stop_refresh',
+               new_callable=AsyncMock):
+        async with GrowthBookClient(opts) as client:
+            user = UserContext(attributes={"id": "user-1"})
+
+            await client.eval_feature("exp-feature", user)
+            if started:
+                await asyncio.sleep(0)  # let the tracker start and block
+            # Still pending -> deduped
+            await client.eval_feature("exp-feature", user)
+            assert calls == (["exp"] if started else [])
+
+            for fut in list(client._callback_tasks):
+                fut.cancel()
+            await asyncio.gather(*list(client._callback_tasks), return_exceptions=True)
+
+            # Cancelled -> retried on the next eval
+            release.set()
+            await client.eval_feature("exp-feature", user)
+            while client._callback_tasks:
+                await asyncio.gather(*list(client._callback_tasks), return_exceptions=True)
+            assert calls == (["exp", "exp"] if started else ["exp"])
 
 
 async def getTrackingMock(client: GrowthBookClient):
@@ -1778,5 +1826,93 @@ async def test_reduce_payload_keeps_zero_coverage():
         reduced = client.reduce_payload(user)
         for key in ("obj", "mixed"):
             assert reduced["features"][key]["rules"] == [{"force": True, "coverage": 0, "hashVersion": 1}]
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_run_experiment_url_targeting_uses_user_context_url():
+    """experiment.url is matched against UserContext.url, like the sync client."""
+    EnhancedFeatureRepository._instances = {}
+    exp = Experiment(key="url-exp", variations=[0, 1], url="https://example.com/pricing")
+
+    with patch('growthbook.FeatureRepository.load_features_async',
+               new_callable=AsyncMock, return_value={"features": {}}), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.start_feature_refresh',
+               new_callable=AsyncMock), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.stop_refresh',
+               new_callable=AsyncMock):
+        async with GrowthBookClient(Options(
+            api_host="https://localhost.growthbook.io", client_key="test-key"
+        )) as client:
+            hit = await client.run(
+                exp, UserContext(attributes={"id": "1"}, url="https://example.com/pricing"))
+            miss = await client.run(
+                exp, UserContext(attributes={"id": "1"}, url="https://example.com/other"))
+
+    assert hit.inExperiment is True
+    assert miss.inExperiment is False
+
+
+@pytest.mark.asyncio
+async def test_run_experiment_url_targeting_falls_back_to_options_url():
+    """Options.url is used when UserContext has no url."""
+    EnhancedFeatureRepository._instances = {}
+    exp = Experiment(key="url-exp", variations=[0, 1], url="https://example.com/pricing")
+
+    with patch('growthbook.FeatureRepository.load_features_async',
+               new_callable=AsyncMock, return_value={"features": {}}), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.start_feature_refresh',
+               new_callable=AsyncMock), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.stop_refresh',
+               new_callable=AsyncMock):
+        async with GrowthBookClient(Options(
+            api_host="https://localhost.growthbook.io", client_key="test-key",
+            url="https://example.com/pricing"
+        )) as client:
+            result = await client.run(exp, UserContext(attributes={"id": "1"}))
+
+    assert result.inExperiment is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_url, options_url, included", [
+    ("https://example.com/pricing", "https://example.com/other", True),
+    ("https://example.com/other", "https://example.com/pricing", False),
+])
+async def test_run_experiment_url_targeting_prefers_user_context_url(user_url, options_url, included):
+    """UserContext.url decides when Options.url is also set and disagrees."""
+    EnhancedFeatureRepository._instances = {}
+    exp = Experiment(key="url-exp", variations=[0, 1], url="https://example.com/pricing")
+
+    with patch('growthbook.FeatureRepository.load_features_async',
+               new_callable=AsyncMock, return_value={"features": {}}), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.start_feature_refresh',
+               new_callable=AsyncMock), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.stop_refresh',
+               new_callable=AsyncMock):
+        async with GrowthBookClient(Options(
+            api_host="https://localhost.growthbook.io", client_key="test-key",
+            url=options_url
+        )) as client:
+            result = await client.run(exp, UserContext(attributes={"id": "1"}, url=user_url))
+
+    assert result.inExperiment is included
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_groups, experiment_groups, expected", [
+    ({}, ["internal"], False),
+    ({"beta": True}, ["internal", "beta"], True),
+])
+async def test_user_without_an_entry_for_a_group_is_not_in_it(user_groups, experiment_groups, expected):
+    client = GrowthBookClient()
+    try:
+        await client.set_features({})
+        result = await client.run(
+            Experiment(key="my-test", variations=[0, 1], groups=experiment_groups),
+            UserContext(attributes={"id": "123"}, groups=user_groups),
+        )
+        assert result.inExperiment is expected
     finally:
         await client.close()

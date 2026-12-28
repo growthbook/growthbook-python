@@ -1,9 +1,11 @@
 import inspect
 import logging
 import math
+import numbers
 import re
 import json
 import warnings
+from decimal import Decimal
 from functools import lru_cache
 
 from urllib.parse import urlparse, parse_qs
@@ -313,7 +315,28 @@ def isOperatorObject(obj: Any) -> bool:
     return isinstance(obj, dict) and all(key.startswith("$") for key in obj.keys())
 
 def _is_numeric(v: Any) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    # numbers.Real also covers Fraction and numpy scalars, but not Decimal
+    return isinstance(v, (numbers.Real, Decimal)) and not isinstance(v, bool)
+
+def _to_native_number(v: Any) -> Any:
+    """Turn a Decimal, Fraction or numpy number into the int or float it would
+    be in JSON, so it compares and hashes like in JS. Other values are unchanged."""
+    if isinstance(v, (int, float)) or not _is_numeric(v):
+        return v
+    if isinstance(v, numbers.Integral):
+        return int(v)
+    # float() raises on a signaling NaN, as does any comparison with one
+    if isinstance(v, Decimal) and v.is_nan():
+        return math.nan
+    try:
+        return float(v)
+    except OverflowError:
+        return math.inf if v > 0 else -math.inf
+
+def _native_attribute(value: Any) -> Any:
+    if isinstance(value, list):
+        return [_to_native_number(v) for v in value]
+    return _to_native_number(value)
 
 def getType(attributeValue: Any) -> str:
     if attributeValue is None:
@@ -343,7 +366,7 @@ def getPath(attributes: Dict[str, Any], path: str) -> Any:
             current = current[int(segment)]
         else:
             return None
-    return current
+    return _native_attribute(current)
 
 def _is_array_index(key: str, length: int) -> bool:
     """Whether `key` is a canonical index below `length`, such as "0" but not "01" or "-0"."""
@@ -407,6 +430,7 @@ def _js_key_order(obj: Dict[Any, Any]) -> List[Any]:
 
 def _json_value(v: Any) -> Any:
     """JSON.stringify writes NaN and Infinity as null"""
+    v = _to_native_number(v)
     return None if isinstance(v, float) and not math.isfinite(v) else v
 
 def _is_orderable(a: Any, b: Any) -> bool:
@@ -435,6 +459,7 @@ def _elem_match(
         # array members and must still be tested against the condition.
         if item is None:
             continue
+        item = _native_attribute(item)
         if on_value:
             r = _eval_condition_value(condition, item, savedGroups, visited=visited)
         else:
@@ -795,6 +820,7 @@ def _is_hashable(value: Any) -> bool:
     Only non-empty strings and finite, non-zero numbers count. Booleans never
     do, even though `bool` is a subclass of `int`.
     """
+    value = _to_native_number(value)
     if isinstance(value, str):
         return value != ""
     if isinstance(value, bool):
@@ -809,6 +835,7 @@ def _is_hashable(value: Any) -> bool:
 
 def _hash_string(value: Any) -> str:
     """Format a hashable attribute value the way JS `String()` does."""
+    value = _to_native_number(value)
     if isinstance(value, str):
         return value
     if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -832,11 +859,11 @@ def _getOrigHashValue(
     val: Any = ""
 
     if _is_hashable(attributes.get(actual_attr)):
-        val = attributes[actual_attr]
+        val = _to_native_number(attributes[actual_attr])
 
     # If no match, try fallback
     if not val and fallbackAttr and _is_hashable(attributes.get(fallbackAttr)):
-        val = attributes[fallbackAttr]
+        val = _to_native_number(attributes[fallbackAttr])
         actual_attr = fallbackAttr
 
     return (actual_attr, val)
@@ -949,7 +976,7 @@ def getQueryStringOverride(id: str, url: str, numVariations: int) -> Optional[in
         return None
     if not res.query:
         return None
-    qs = parse_qs(res.query)
+    qs = parse_qs(res.query, keep_blank_values=True)
     if id not in qs:
         return None
     variation = qs[id][0]
@@ -978,7 +1005,8 @@ def _urlIsValid(url: Optional[str], pattern: str) -> bool:
         if r.search(pathOnly):
             return True
         return False
-    except Exception:
+    except Exception as e:
+        logger.warning("Invalid experiment URL regex %r: %s", pattern, e)
         return True
 
 def getEqualWeights(numVariations: int) -> List[float]:
@@ -1495,7 +1523,9 @@ def _get_sticky_bucket_assignments(evalContext: EvaluationContext,
     resolved_attr, hashValue = _getHashValue(attr=attr, eval_context=evalContext)
     key = f"{resolved_attr}||{hashValue}"
     if key in evalContext.user.sticky_bucket_assignment_docs:
-        merged = evalContext.user.sticky_bucket_assignment_docs[key].get("assignments", {})
+        # Copy: merging the fallback into the stored doc would make the new
+        # assignment look already saved, so it would never be persisted.
+        merged = dict(evalContext.user.sticky_bucket_assignment_docs[key].get("assignments", {}))
 
     # Search for docs stored for fallback attribute
     if fallback:
@@ -1734,7 +1764,7 @@ def _run_experiment(experiment: Experiment[Any],
             expGroups = evalContext.user.groups or {}
             matched = False
             for group in experiment.groups:
-                if expGroups[group]:
+                if expGroups.get(group):
                     matched = True
             if not matched:
                 logger.debug(
@@ -1747,7 +1777,7 @@ def _run_experiment(experiment: Experiment[Any],
 
     # 8.2. If experiment.url is set, see if it's valid
     if experiment.url:
-        if not _urlIsValid(url=evalContext.global_ctx.options.url, pattern=experiment.url):
+        if not _urlIsValid(url=evalContext.user.url or evalContext.global_ctx.options.url, pattern=experiment.url):
             logger.debug(
                 "Skip experiment %s because current URL is not targeted",
                 experiment.key,
@@ -1838,7 +1868,11 @@ def _run_experiment(experiment: Experiment[Any],
                 # the write off the event loop, fire-and-forget).
                 evalContext.save_sticky_bucket_doc(doc)
             else:
-                result_ = evalContext.global_ctx.options.sticky_bucket_service.save_assignments(doc)
+                result_ = None
+                try:
+                    result_ = evalContext.global_ctx.options.sticky_bucket_service.save_assignments(doc)
+                except Exception:
+                    logger.exception("Sticky bucket save failed")
                 if inspect.iscoroutine(result_):
                     # Async service without client wiring: never awaited here
                     # (this code is synchronous). Close it to avoid a
