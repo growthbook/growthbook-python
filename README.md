@@ -289,6 +289,63 @@ client = GrowthBookClient(
 )
 ```
 
+### Polling
+
+`polling_interval` (seconds) makes the async client refresh features on a fixed
+schedule:
+
+```python
+client = GrowthBookClient(Options(
+    api_host="https://cdn.growthbook.io",
+    client_key="sdk-abc123",
+    polling_interval=60,
+))
+```
+
+Three things worth knowing:
+
+**It runs alongside SSE, not instead of it.** Combine it with
+`refresh_strategy=SERVER_SENT_EVENTS` and you get both. That is the point: a
+stream blocked by a proxy or firewall looks exactly like a stream with no events
+yet, so polling is what keeps such an app refreshing.
+
+**The configured interval is the interval used.** Polling bypasses the feature
+cache. Without `polling_interval` set, the built-in refresh goes through the
+cache, so an interval shorter than `cache_ttl` issues no requests at all.
+
+**Failures back off.** After a failed refresh the wait doubles from the
+interval, up to five minutes or the interval itself, whichever is longer.
+Jitter then stretches each wait by up to 2x, so the longest wait is ten minutes
+(or twice the interval). It returns to the interval on the next success and
+never retries faster than the configured interval.
+
+Out-of-range values (non-positive, non-numeric, or longer than a day) are
+rejected with a warning rather than clamped — a negative interval is a typo,
+and reinterpreting it as "as fast as possible" turns a config slip into a
+request flood. The client then refreshes as if `polling_interval` were unset:
+the stream only with SSE, the default cache-bound 60s polling otherwise.
+
+Remote-eval mode ignores it: payloads there are per-user, so there is no global
+payload to poll for.
+
+For the sync `GrowthBook` class the equivalent is
+`stale_while_revalidate=True` with `stale_ttl` as the interval; it already
+fetches directly rather than through the cache. `stale_ttl` is validated the
+same way: an out-of-range value logs a warning and leaves the poller off.
+That includes values over a day, which used to poll at that interval.
+
+Instances on the same `api_host` and `client_key` share one poller. `destroy()`
+releases the instance's share, and the poller stops when the last instance
+using it is destroyed, so a per-request instance can be destroyed without
+stopping refreshes for a long-lived one on the same key.
+`feature_repo.stop_background_refresh()` is still a hard stop for everyone.
+
+The first instance on a key sets the poller's interval, `cache_ttl` and
+decryption key; a later instance asking for a different interval gets a warning
+and the running poller. The async client works the same way: one feature
+repository per key, so a second `GrowthBookClient` with its own
+`polling_interval` is warned and keeps the first one's polling.
+
 ### Concurrency and Thread Safety
 
 The async client is designed to be thread-safe and handle concurrent requests efficiently. You can safely use a single client instance across multiple coroutines. For web applications, you can create a single client instance at startup and share it across requests. Here's an example:
