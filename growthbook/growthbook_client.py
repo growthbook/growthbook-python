@@ -432,8 +432,11 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                 if self._remote_eval:
                     self.flush_remote_eval_cache()
                     return
+                # force_refresh: a cached payload predates this signal, and
+                # returning it would silently drop the update.
                 response = await self.load_features_async(
-                    self._api_host, self._client_key, self._decryption_key, self._cache_ttl
+                    self._api_host, self._client_key, self._decryption_key, self._cache_ttl,
+                    force_refresh=True,
                 )
                 if response is not None:
                     await self._handle_feature_update(response)

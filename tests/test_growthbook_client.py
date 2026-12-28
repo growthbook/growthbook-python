@@ -1916,3 +1916,17 @@ async def test_user_without_an_entry_for_a_group_is_not_in_it(user_groups, exper
         assert result.inExperiment is expected
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+async def test_features_updated_event_refetches_despite_a_warm_cache():
+    """The event means that the cached payload is out of date."""
+    EnhancedFeatureRepository._instances = {}
+    repo = EnhancedFeatureRepository("https://cdn.growthbook.io", "sdk-features-updated")
+    old, new = [{"features": {"flag": {"defaultValue": value}}} for value in ("old", "new")]
+
+    with patch.object(repo, "_fetch_features_async", side_effect=[old, new]):
+        await repo.load_features_async("https://cdn.growthbook.io", "sdk-features-updated")
+        await repo._handle_sse_event({"type": "features-updated"})
+
+    assert repo._feature_cache.get_current_state()["features"] == new["features"]
