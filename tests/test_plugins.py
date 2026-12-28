@@ -11,7 +11,10 @@ import json
 import pytest
 import threading
 import unittest
+from datetime import datetime
+from decimal import Decimal
 from unittest.mock import patch, MagicMock
+from uuid import UUID
 from growthbook import (
     GrowthBook, 
     Experiment,
@@ -759,6 +762,96 @@ class TestExperimentEventContext(unittest.TestCase):
         )
         self.assertEqual(events[0]["device_id"], "u2")
         self.assertEqual(events[0]["url"], "https://legacy.example.com")
+
+
+class TestUnserializableEvents(unittest.TestCase):
+    """An event that cannot be JSON-serialized is dropped and logged, never
+    the batch it was queued with."""
+
+    LOGGER = "growthbook.plugins.growthbook_tracking.GrowthBookTrackingPlugin"
+
+    def _flush(self, plugin):
+        """Send the plugin's queued batch on this thread; return the POSTed bodies."""
+        with patch("requests.post", return_value=MagicMock(status_code=200)) as post:
+            events, plugin._event_batch = plugin._event_batch, []
+            plugin._send_events(events)
+        return [call.kwargs["data"] for call in post.call_args_list]
+
+    def _event_names(self, bodies):
+        self.assertEqual(len(bodies), 1, "Expected exactly one POST")
+        return [event["event_name"] for event in json.loads(bodies[0])]
+
+    def test_sync_client_drops_only_the_unserializable_event(self):
+        bad_values = [
+            datetime(2026, 1, 1),
+            UUID("12345678-1234-5678-1234-567812345678"),
+            Decimal("19.99"),
+            {"a", "b"},
+            float("nan"),
+        ]
+        for value in bad_values:
+            with self.subTest(value=value):
+                plugin = growthbook_tracking_plugin(batch_size=100, batch_timeout=600)
+                gb = GrowthBook(
+                    attributes={"id": "u1"}, client_key="sdk-key", plugins=[plugin]
+                )
+                gb.log_event("before", {"n": 1})
+                gb.log_event("bad", {"value": value})
+                gb.log_event("after", {"n": 2})
+
+                with self.assertLogs(self.LOGGER, level="ERROR") as logs:
+                    bodies = self._flush(plugin)
+
+                self.assertEqual(self._event_names(bodies), ["before", "after"])
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn("'bad'", logs.output[0])
+                gb.destroy()
+
+    def test_async_client_keeps_other_users_events(self):
+        from growthbook.common_types import Options, UserContext
+        from growthbook.growthbook_client import GrowthBookClient
+
+        plugin = growthbook_tracking_plugin(batch_size=100, batch_timeout=600)
+        client = GrowthBookClient(Options(client_key="sdk-key", tracking_plugins=[plugin]))
+        experiment = Experiment(key="exp", variations=[0, 1])
+
+        async def run():
+            await client.set_features({})
+            for attributes in (
+                {"id": "u1"},
+                {"id": "u2", "signed_up_at": datetime(2026, 1, 1)},
+                {"id": "u3"},
+            ):
+                await client.run(experiment, UserContext(attributes=attributes))
+            with self.assertLogs(self.LOGGER, level="ERROR"):
+                bodies = self._flush(plugin)
+            await client.close()
+            return bodies
+
+        bodies = asyncio.run(run())
+        self.assertEqual(self._event_names(bodies), ["$$experiment_viewed"] * 2)
+        self.assertEqual(
+            [event["device_id"] for event in json.loads(bodies[0])], ["u1", "u3"]
+        )
+
+    def test_nothing_is_posted_when_every_event_is_dropped(self):
+        plugin = growthbook_tracking_plugin(batch_size=100, batch_timeout=600)
+        gb = GrowthBook(attributes={"id": "u1"}, client_key="sdk-key", plugins=[plugin])
+        gb.log_event("bad", {"at": datetime(2026, 1, 1)})
+
+        with self.assertLogs(self.LOGGER, level="ERROR"):
+            self.assertEqual(self._flush(plugin), [])
+        gb.destroy()
+
+    def test_serializable_batch_body_is_unchanged(self):
+        plugin = growthbook_tracking_plugin(batch_size=100, batch_timeout=600)
+        gb = GrowthBook(attributes={"id": "u1"}, client_key="sdk-key", plugins=[plugin])
+        gb.log_event("first", {"name": "José", "nested": {"n": [1, None]}})
+        gb.log_event("second")
+        expected = json.dumps(plugin._event_batch)
+
+        self.assertEqual(self._flush(plugin), [expected])
+        gb.destroy()
 
 
 @pytest.mark.asyncio
