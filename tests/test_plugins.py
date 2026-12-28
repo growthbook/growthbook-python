@@ -1002,6 +1002,107 @@ async def test_async_tracking_snapshot_failure_does_not_break_evaluation():
         await client.close()
 
 
+@pytest.mark.parametrize(
+    "attributes, expected",
+    [
+        (
+            {"user_id": 456, "id": 123, "page_id": 10, "session_id": 20},
+            ("456", "123", "10", "20"),
+        ),
+        (
+            {"user_id": 456.0, "anonymous_id": 789.0},
+            ("456", "789", None, None),
+        ),
+        (
+            {"user_id": Decimal("456.0"), "device_id": Decimal("123")},
+            ("456", "123", None, None),
+        ),
+        (
+            {"device_id": 111, "anonymous_id": 222, "id": 333},
+            (None, "111", None, None),
+        ),
+        (
+            {"device_id": 0, "id": 123},
+            (None, "123", None, None),
+        ),
+        (
+            {"device_id": 0, "anonymous_id": "anon-1"},
+            (None, "anon-1", None, None),
+        ),
+        (
+            {"user_id": 0},
+            (None, None, None, None),
+        ),
+        (
+            {"device_id": float("nan"), "anonymous_id": 222},
+            (None, "222", None, None),
+        ),
+        (
+            {"device_id": True, "id": 123},
+            (None, "123", None, None),
+        ),
+        (
+            {"device_id": {}, "anonymous_id": "anon-1"},
+            (None, "anon-1", None, None),
+        ),
+        (
+            {"user_id": "456", "device_id": "dev-1"},
+            ("456", "dev-1", None, None),
+        ),
+        (
+            {"user_id": "", "device_id": None},
+            ("", None, None, None),
+        ),
+        (
+            {
+                "user_id": True,
+                "device_id": False,
+                "id": {},
+                "page_id": float("nan"),
+                "session_id": float("inf"),
+            },
+            (None, None, None, None),
+        ),
+    ],
+)
+def test_tracking_payload_numeric_identifiers(attributes, expected):
+    from growthbook.plugins.growthbook_tracking import _build_event_payload
+
+    payload = _build_event_payload("test", {}, attributes, "", "0")
+    assert (
+        payload["user_id"],
+        payload["device_id"],
+        payload["page_id"],
+        payload["session_id"],
+    ) == expected
+
+
+def test_tracking_plugin_sends_numeric_identifiers():
+    plugin = growthbook_tracking_plugin(batch_size=100, batch_timeout=600)
+    gb = GrowthBook(
+        attributes={"user_id": 456, "id": 123.0},
+        plugins=[plugin],
+    )
+    try:
+        result = gb.run(
+            Experiment(
+                key="numeric-id-exp",
+                variations=["control", "treatment"],
+                coverage=1.0,
+                weights=[0.5, 0.5],
+            )
+        )
+        assert result.inExperiment
+        assert len(plugin._event_batch) == 1
+        event = plugin._event_batch[0]
+        assert event["user_id"] == "456"
+        assert event["device_id"] == "123"
+    finally:
+        with plugin._batch_lock:
+            plugin._event_batch.clear()
+        gb.destroy()
+
+
 @pytest.mark.asyncio
 async def test_async_log_event_keeps_properties_and_context_from_log_time():
     import threading
