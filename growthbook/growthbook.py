@@ -111,26 +111,54 @@ class CacheEntry(object):
         self.expires = time() + self.ttl
 
 
-class _SyncKeyLock:
-    """A per-key threading lock plus the number of threads that still need
-    it, so the entry can be dropped when the last one leaves."""
+class _KeyLock:
+    """What callers of one cache key share: how many still need the entry, so
+    the last one out can drop it, and how the latest fetch ended.
 
-    __slots__ = ("lock", "waiters")
+    A failed fetch leaves nothing in the cache. Without the outcome, callers
+    that waited for it would each repeat it one after another."""
+
+    __slots__ = ("waiters", "fetches", "_decryption_key", "_result", "_error")
 
     def __init__(self) -> None:
+        self.waiters = 0
+        self.fetches = 0
+        self._decryption_key = ""
+        self._result: Optional[Dict[str, Any]] = None
+        self._error: Optional[Exception] = None
+
+    def finish(self, decryption_key: str, result: Optional[Dict[str, Any]],
+               error: Optional[Exception] = None) -> None:
+        self._decryption_key = decryption_key
+        self._result = result
+        self._error = error
+        self.fetches += 1
+
+    def has_outcome(self, seen: int, decryption_key: str) -> bool:
+        """Whether a fetch ended after the caller joined at `seen` fetches. The
+        key must match: decryption can fail for one caller and not another."""
+        return self.fetches > seen and self._decryption_key == decryption_key
+
+    def outcome(self) -> Optional[Dict[str, Any]]:
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+
+class _SyncKeyLock(_KeyLock):
+    __slots__ = ("lock",)
+
+    def __init__(self) -> None:
+        super().__init__()
         self.lock = threading.Lock()
-        self.waiters = 0
 
 
-class _AsyncKeyLock:
-    """A per-key asyncio lock plus the number of coroutines that still need
-    it, so the entry can be dropped when the last one leaves."""
-
-    __slots__ = ("lock", "waiters")
+class _AsyncKeyLock(_KeyLock):
+    __slots__ = ("lock",)
 
     def __init__(self) -> None:
+        super().__init__()
         self.lock = asyncio.Lock()
-        self.waiters = 0
 
 
 class InMemoryFeatureCache(AbstractFeatureCache):
@@ -463,24 +491,27 @@ class FeatureRepository(object):
                 logger.warning(f"Error in feature update callback: {e}")
 
     @contextmanager
-    def _sync_key_lock(self, key: str) -> Iterator[None]:
+    def _sync_key_lock(self, key: str) -> Iterator[Tuple[_KeyLock, int]]:
         """Per-key coalescing lock, removed once nobody holds or waits for it.
 
         Keeping entries forever grew the map by one lock per cache key ever
         loaded, also after failed fetches and clear_cache(), so an app loading
         changing SDK keys grew without bound. Same counting as
         _async_key_lock: waiters are counted before blocking, so the entry
-        survives while anyone still needs it and the last one out drops it."""
+        survives while anyone still needs it and the last one out drops it.
+
+        Yields the entry and its fetch count from when the caller joined."""
         with self._key_locks_guard:
             entry = self._key_locks.get(key)
             if entry is None:
                 entry = _SyncKeyLock()
                 self._key_locks[key] = entry
             entry.waiters += 1
+            seen = entry.fetches
             lock = entry.lock
         try:
             with lock:
-                yield
+                yield entry, seen
         finally:
             with self._key_locks_guard:
                 entry.waiters -= 1
@@ -488,7 +519,7 @@ class FeatureRepository(object):
                     self._key_locks.pop(key, None)
 
     @asynccontextmanager
-    async def _async_key_lock(self, key: str) -> "AsyncIterator[None]":
+    async def _async_key_lock(self, key: str) -> AsyncIterator[Tuple[_KeyLock, int]]:
         """Per-(loop, key) coalescing lock, removed once nobody holds it.
 
         Keeping entries forever leaked: the key carries a loop id, and a
@@ -498,7 +529,9 @@ class FeatureRepository(object):
         grew without bound.
 
         Waiters are counted before awaiting, so the entry survives for as long
-        as anyone still needs it and the last one out drops it."""
+        as anyone still needs it and the last one out drops it.
+
+        Yields the entry and its fetch count from when the caller joined."""
         loop_id = id(asyncio.get_running_loop())
         composite = (loop_id, key)
         with self._async_key_locks_guard:
@@ -507,10 +540,11 @@ class FeatureRepository(object):
                 entry = _AsyncKeyLock()
                 self._async_key_locks[composite] = entry
             entry.waiters += 1
+            seen = entry.fetches
             lock = entry.lock
         try:
             async with lock:
-                yield
+                yield entry, seen
         finally:
             with self._async_key_locks_guard:
                 entry.waiters -= 1
@@ -556,20 +590,34 @@ class FeatureRepository(object):
                 return res
             return None
 
-        # Per-key coalescing for the CDN path: on a miss only the first thread fetches:
-        # others wait on the lock and re-read the freshly cached value.
-        with self._sync_key_lock(key):
-            cached = None if force_refresh else self.cache.get(key)
-            if cached:
-                return cached
+        # Per-key coalescing for the CDN path: on a miss only the first thread fetches,
+        # others wait on the lock and take its result, also when it failed.
+        # A forced refresh always fetches, so it would only queue here for nothing.
+        if force_refresh:
             res = self._fetch_features(api_host, client_key, decryption_key)
             if res is not None:
                 self.cache.set(key, res, ttl)
                 logger.debug("Fetched features from API, stored in cache")
+        else:
+            with self._sync_key_lock(key) as (entry, seen):
+                cached = self.cache.get(key)
+                if cached:
+                    return cached
+                if entry.has_outcome(seen, decryption_key):
+                    return entry.outcome()
+                try:
+                    res = self._fetch_features(api_host, client_key, decryption_key)
+                except Exception as e:
+                    entry.finish(decryption_key, None, e)
+                    raise
+                entry.finish(decryption_key, res)
+                if res is not None:
+                    self.cache.set(key, res, ttl)
+                    logger.debug("Fetched features from API, stored in cache")
 
-        # Notify outside the lock: a callback is user code, and one that calls
-        # load_features(..., force_refresh=True) for this same key would
-        # deadlock on a non-reentrant lock we still held.
+        # Notify outside the lock: a callback is user code, and one that loads
+        # this same key again after clearing the cache would deadlock on a
+        # non-reentrant lock we still held.
         if res is not None:
             self._notify_feature_update_callbacks(res)
         return res
@@ -606,16 +654,30 @@ class FeatureRepository(object):
             return None
 
         # Per-key coalescing for the CDN path. The lock is held across the network `await`,
-        # so concurrent coroutines for the same key wait
-        # and then re-read the freshly-cached value instead of each issuing a fetch.
-        async with self._async_key_lock(key):
-            cached = None if force_refresh else self.cache.get(key)
-            if cached:
-                return cached
+        # so concurrent coroutines for the same key wait and then take its result,
+        # also when it failed, instead of each issuing a fetch.
+        # A forced refresh always fetches, so it would only queue here for nothing.
+        if force_refresh:
             res = await self._fetch_features_async(api_host, client_key, decryption_key)
             if res is not None:
                 self.cache.set(key, res, ttl)
                 logger.debug("Fetched features from API, stored in cache")
+        else:
+            async with self._async_key_lock(key) as (entry, seen):
+                cached = self.cache.get(key)
+                if cached:
+                    return cached
+                if entry.has_outcome(seen, decryption_key):
+                    return entry.outcome()
+                try:
+                    res = await self._fetch_features_async(api_host, client_key, decryption_key)
+                except Exception as e:
+                    entry.finish(decryption_key, None, e)
+                    raise
+                entry.finish(decryption_key, res)
+                if res is not None:
+                    self.cache.set(key, res, ttl)
+                    logger.debug("Fetched features from API, stored in cache")
 
         # Same reason as the sync path: callbacks are user code and must not
         # run while this key's coalescing lock is held.

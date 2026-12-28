@@ -163,9 +163,10 @@ async def test_async_lock_entry_survives_while_waiters_remain():
     repo.clear_cache()
 
 
-def test_feature_update_callback_may_force_refresh_the_same_key(mocker):
+@pytest.mark.parametrize("force_refresh", [True, False])
+def test_feature_update_callback_may_load_the_same_key(mocker, force_refresh):
     """Callbacks are user code and used to run while the per-key lock was
-    held, so one that forced a refresh of the same key deadlocked."""
+    held, so one that fetched the same key again deadlocked."""
     repo = FeatureRepository()
     seen = []
 
@@ -173,7 +174,8 @@ def test_feature_update_callback_may_force_refresh_the_same_key(mocker):
         if len(seen) == 0:
             seen.append("outer")
             # Re-entering for the same key on this thread.
-            repo.load_features("https://cdn.growthbook.io", "sdk-abc123", force_refresh=True)
+            repo.clear_cache()
+            repo.load_features("https://cdn.growthbook.io", "sdk-abc123", force_refresh=force_refresh)
         else:
             seen.append("inner")
 
@@ -243,4 +245,183 @@ def test_sync_lock_entry_survives_while_waiters_remain():
     assert results == [FEATURES] * 4
     assert len(calls) == 1          # still coalesced
     assert repo._key_locks == {}    # and cleaned up afterwards
+    repo.clear_cache()
+
+
+def run_in_threads(target, args_list):
+    # daemon: a worker left blocked must fail the test, not hang the process
+    threads = [threading.Thread(target=target, args=args, daemon=True) for args in args_list]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    assert not any(t.is_alive() for t in threads), "a worker is still blocked"
+
+
+def wait_for_callers(entries, count):
+    """Wait until `count` callers hold or wait for the only entry."""
+    for _ in range(1000):
+        if [entry.waiters for entry in list(entries.values())] == [count]:
+            return
+        threading.Event().wait(0.005)
+    raise AssertionError("the callers did not queue on one key")
+
+
+@pytest.mark.parametrize("error", [None, ValueError("Must specify decryption_key")])
+def test_failed_fetch_is_shared_with_waiting_threads(error):
+    """A failed fetch caches nothing, so every waiting caller used to repeat it
+    in turn and the last one waited for all of them."""
+    repo = FeatureRepository()
+    calls = []
+    outcomes = []
+
+    def failing_fetch(api_host, client_key, decryption_key=""):
+        calls.append(1)
+        if len(calls) == 1:
+            wait_for_callers(repo._key_locks, 5)
+        if error:
+            raise error
+        return None
+
+    def worker():
+        try:
+            outcomes.append(repo.load_features("https://cdn.growthbook.io", "sdk-abc123"))
+        except ValueError as e:
+            outcomes.append(e)
+
+    with patch.object(repo, "_fetch_features", side_effect=failing_fetch):
+        run_in_threads(worker, [()] * 5)
+        assert outcomes == [error] * 5
+        assert len(calls) == 1
+
+        # A later call is not served the old failure.
+        worker()
+        assert len(calls) == 2
+    assert repo._key_locks == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [None, ValueError("Must specify decryption_key")])
+async def test_failed_fetch_is_shared_with_waiting_coroutines(error):
+    repo = FeatureRepository()
+    calls = []
+
+    async def failing_fetch(api_host, client_key, decryption_key=""):
+        calls.append(1)
+        await asyncio.sleep(0.05)
+        if error:
+            raise error
+        return None
+
+    def load():
+        return repo.load_features_async("https://cdn.growthbook.io", "sdk-abc123")
+
+    with patch.object(repo, "_fetch_features_async", side_effect=failing_fetch):
+        outcomes = await asyncio.wait_for(
+            asyncio.gather(*[load() for _ in range(5)], return_exceptions=True), timeout=10)
+        assert outcomes == [error] * 5
+        assert len(calls) == 1
+
+        await asyncio.gather(load(), return_exceptions=True)
+        assert len(calls) == 2
+    assert repo._async_key_locks == {}
+
+
+def test_failed_fetch_is_not_shared_with_another_decryption_key():
+    """The cache key has no decryption key, so a caller with a wrong one must
+    not fail the callers that have the right one."""
+    repo = FeatureRepository()
+    results = {}
+    wrong_key_fetching = threading.Event()
+
+    def fetch(api_host, client_key, decryption_key=""):
+        if decryption_key == "wrong":
+            wrong_key_fetching.set()
+            wait_for_callers(repo._key_locks, 2)
+            return None
+        return dict(FEATURES)
+
+    def worker(decryption_key):
+        if decryption_key == "right":
+            wrong_key_fetching.wait(10)
+        results[decryption_key] = repo.load_features(
+            "https://cdn.growthbook.io", "sdk-abc123", decryption_key)
+
+    with patch.object(repo, "_fetch_features", side_effect=fetch):
+        run_in_threads(worker, [("wrong",), ("right",)])
+
+    assert results == {"wrong": None, "right": FEATURES}
+    repo.clear_cache()
+
+
+@pytest.mark.asyncio
+async def test_cancelled_fetch_is_not_shared_with_waiting_coroutines():
+    """Cancelling the fetching coroutine says nothing about the API, so the
+    next one in line fetches."""
+    repo = FeatureRepository()
+    calls = []
+
+    async def fetch(api_host, client_key, decryption_key=""):
+        calls.append(1)
+        await asyncio.sleep(10 if len(calls) == 1 else 0)
+        return dict(FEATURES)
+
+    with patch.object(repo, "_fetch_features_async", side_effect=fetch):
+        first, second = [
+            asyncio.create_task(repo.load_features_async("https://cdn.growthbook.io", "sdk-abc123"))
+            for _ in range(2)
+        ]
+        await asyncio.sleep(0.05)
+        first.cancel()
+        assert await asyncio.wait_for(second, timeout=5) == FEATURES
+
+    assert first.cancelled()
+    assert len(calls) == 2
+    repo.clear_cache()
+
+
+def test_forced_refreshes_run_in_parallel_in_threads():
+    """Each one fetches anyway, so making them take turns only added up their
+    waiting times."""
+    repo = FeatureRepository()
+    # Opens only when all of them are fetching at the same time.
+    all_fetching = threading.Barrier(3, timeout=5)
+    results = []
+
+    def fetch(api_host, client_key, decryption_key=""):
+        all_fetching.wait()
+        return dict(FEATURES)
+
+    def worker():
+        results.append(repo.load_features(
+            "https://cdn.growthbook.io", "sdk-abc123", force_refresh=True))
+
+    with patch.object(repo, "_fetch_features", side_effect=fetch):
+        run_in_threads(worker, [()] * 3)
+
+    assert results == [FEATURES] * 3
+    repo.clear_cache()
+
+
+@pytest.mark.asyncio
+async def test_forced_refreshes_run_in_parallel_in_coroutines():
+    repo = FeatureRepository()
+    fetching = []
+    all_fetching = asyncio.Event()
+
+    async def fetch(api_host, client_key, decryption_key=""):
+        fetching.append(1)
+        if len(fetching) == 3:
+            all_fetching.set()
+        await all_fetching.wait()
+        return dict(FEATURES)
+
+    with patch.object(repo, "_fetch_features_async", side_effect=fetch):
+        results = await asyncio.wait_for(asyncio.gather(*[
+            repo.load_features_async(
+                "https://cdn.growthbook.io", "sdk-abc123", force_refresh=True)
+            for _ in range(3)
+        ]), timeout=5)
+
+    assert results == [FEATURES] * 3
     repo.clear_cache()
