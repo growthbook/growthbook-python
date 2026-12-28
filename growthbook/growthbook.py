@@ -528,6 +528,12 @@ class FeatureRepository(object):
         with self._fetch_order(key) as order:
             order.publish(order.start(), res, lambda data: self.cache.set(key, data, ttl))
 
+    def _save_streamed_payload(self, api_host: str, client_key: str, data: Dict[str, Any], ttl: int) -> None:
+        """Cache a payload that the server pushed. One without features is not
+        complete, so it must not take the place of a full response."""
+        if data.get("features") is not None:
+            self.save_in_cache(self._compute_cache_key(api_host, client_key), data, ttl)
+
     def add_feature_update_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         """Add a callback to be notified when features are updated due to cache expiry"""
         with self._callbacks_lock:
@@ -1473,13 +1479,12 @@ class GrowthBook(object):
             return None
         
         data = feature_repo.decrypt_response(decoded, self._decryption_key)
-        key = self._api_host + "::" + self._client_key
 
         if data is not None:
             # Save first: from then on, an older fetch can't publish its result.
             # A cache that fails to save must not hold back the update.
             try:
-                feature_repo.save_in_cache(key, data, self._cache_ttl)
+                feature_repo._save_streamed_payload(self._api_host, self._client_key, data, self._cache_ttl)
             finally:
                 self._ingest_payload(data)
 

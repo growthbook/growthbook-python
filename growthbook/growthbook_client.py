@@ -464,7 +464,12 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                         return
                     logger.debug(f"🟢 Decrypted. Features keys: {list(data.get('features', {}).keys())}")
 
-                await self._handle_feature_update(data)
+                # Save first: from then on, an older fetch can't publish its
+                # result. A cache that fails to save must not hold back the update.
+                try:
+                    self._save_streamed_payload(self._api_host, self._client_key, data, self._cache_ttl)
+                finally:
+                    await self._handle_feature_update(data)
         except Exception:
             logger.exception("Error handling SSE event")
 

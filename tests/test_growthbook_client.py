@@ -1930,3 +1930,48 @@ async def test_features_updated_event_refetches_despite_a_warm_cache():
         await repo._handle_sse_event({"type": "features-updated"})
 
     assert repo._feature_cache.get_current_state()["features"] == new["features"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed, expected", [
+    ({"features": {"flag": {"defaultValue": "streamed"}}}, "streamed"),
+    # Nothing newer than the running fetch in these, so its response counts
+    ({}, "fetched"),
+    ({"features": None}, "fetched"),
+    ({"savedGroups": {"group": ["1"]}}, "fetched"),
+])
+async def test_running_fetch_does_not_replace_streamed_features(streamed, expected):
+    """features-updated starts a fetch, and a features event arrives before
+    the response does."""
+    EnhancedFeatureRepository._instances = {}
+    repo = EnhancedFeatureRepository("https://cdn.growthbook.io", "sdk-streamed-features")
+    fetching = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_fetch(api_host, client_key, decryption_key=""):
+        fetching.set()
+        await release.wait()
+        return {"features": {"flag": {"defaultValue": "fetched"}}}
+
+    with patch.object(repo, "_fetch_features_async", side_effect=slow_fetch):
+        refresh = asyncio.create_task(repo._handle_sse_event({"type": "features-updated"}))
+        await asyncio.wait_for(fetching.wait(), timeout=5)
+        await repo._handle_sse_event({"type": "features", "data": json.dumps(streamed)})
+        release.set()
+        await asyncio.wait_for(refresh, timeout=5)
+        cached = await repo.load_features_async("https://cdn.growthbook.io", "sdk-streamed-features")
+
+    assert repo._feature_cache.get_current_state()["features"]["flag"]["defaultValue"] == expected
+    assert cached["features"]["flag"]["defaultValue"] == expected
+
+
+@pytest.mark.asyncio
+async def test_streamed_features_are_applied_when_the_cache_fails_to_save():
+    EnhancedFeatureRepository._instances = {}
+    repo = EnhancedFeatureRepository("https://cdn.growthbook.io", "sdk-failing-cache")
+    features = {"flag": {"defaultValue": "streamed"}}
+
+    with patch.object(repo.cache, "set", side_effect=ConnectionError("cache is down")):
+        await repo._handle_sse_event({"type": "features", "data": json.dumps({"features": features})})
+
+    assert repo._feature_cache.get_current_state()["features"] == features
