@@ -161,6 +161,61 @@ class _AsyncKeyLock(_KeyLock):
         self.lock = asyncio.Lock()
 
 
+class _FetchOrder:
+    """Order of the running fetches of one cache key. They can overlap, so an
+    older response may arrive last: it must not replace a newer one."""
+
+    __slots__ = ("users", "latest", "_lock", "_started", "_published", "_notified", "_notifying")
+
+    def __init__(self) -> None:
+        self.users = 0
+        self.latest: Optional[Dict[str, Any]] = None
+        self._lock = threading.Lock()
+        self._started = 0
+        self._published = 0
+        self._notified = 0
+        self._notifying = False
+
+    def start(self) -> int:
+        """Number a fetch that is about to start."""
+        with self._lock:
+            self._started += 1
+            return self._started
+
+    def publish(self, number: int, result: Dict[str, Any], save: Callable[[Dict[str, Any]], None]) -> Dict[str, Any]:
+        """Save a result, unless a fetch that started later already did.
+        Returns the newest result."""
+        with self._lock:
+            if self.latest is None or number > self._published:
+                save(result)
+                self._published = number
+                self.latest = result
+            return self.latest
+
+    def notify(self, callback: Callable[[Dict[str, Any]], None]) -> None:
+        """Pass on the newest result, without holding the lock meanwhile.
+
+        Only one caller at a time does this, and it repeats while newer results
+        arrive, so the last result that is passed on is always the newest."""
+        with self._lock:
+            if self._notifying:
+                return
+            self._notifying = True
+        try:
+            while True:
+                with self._lock:
+                    if self.latest is None or self._notified == self._published:
+                        self._notifying = False
+                        return
+                    self._notified = self._published
+                    result = self.latest
+                callback(result)
+        except BaseException:
+            with self._lock:
+                self._notifying = False
+            raise
+
+
 class InMemoryFeatureCache(AbstractFeatureCache):
     def __init__(self) -> None:
         self.cache: Dict[str, CacheEntry] = {}
@@ -458,6 +513,9 @@ class FeatureRepository(object):
         # a finished loop is never reused on another loop (avoids cross-loop hang).
         self._async_key_locks: Dict[Tuple[int, str], "_AsyncKeyLock"] = {}
         self._async_key_locks_guard = threading.Lock()
+        # Shared by sync and async fetches, kept only while a key is in use
+        self._fetch_orders: Dict[str, _FetchOrder] = {}
+        self._fetch_orders_guard = threading.Lock()
 
     def set_cache(self, cache: AbstractFeatureCache) -> None:
         self.cache = cache
@@ -466,7 +524,9 @@ class FeatureRepository(object):
         self.cache.clear()
 
     def save_in_cache(self, key: str, res: Dict[str, Any], ttl: int = 600) -> None:
-        self.cache.set(key, res, ttl)
+        # Numbered like a fetch, so one that is already running can't replace it
+        with self._fetch_order(key) as order:
+            order.publish(order.start(), res, lambda data: self.cache.set(key, data, ttl))
 
     def add_feature_update_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         """Add a callback to be notified when features are updated due to cache expiry"""
@@ -489,6 +549,24 @@ class FeatureRepository(object):
                 callback(features_data)
             except Exception as e:
                 logger.warning(f"Error in feature update callback: {e}")
+
+    @contextmanager
+    def _fetch_order(self, key: str) -> Iterator[_FetchOrder]:
+        """The order of the fetches of a key, removed once nobody uses it. It
+        must be entered before a fetch and left after its result is passed on."""
+        with self._fetch_orders_guard:
+            order = self._fetch_orders.get(key)
+            if order is None:
+                order = _FetchOrder()
+                self._fetch_orders[key] = order
+            order.users += 1
+        try:
+            yield order
+        finally:
+            with self._fetch_orders_guard:
+                order.users -= 1
+                if order.users == 0:
+                    self._fetch_orders.pop(key, None)
 
     @contextmanager
     def _sync_key_lock(self, key: str) -> Iterator[Tuple[_KeyLock, int]]:
@@ -551,6 +629,15 @@ class FeatureRepository(object):
                 if entry.waiters == 0:
                     self._async_key_locks.pop(composite, None)
 
+    def _publish_fetched(self, order: _FetchOrder, number: int, key: str,
+                         res: Optional[Dict[str, Any]], ttl: int) -> Optional[Dict[str, Any]]:
+        """Cache a fetched payload. Returns the newest one for this key."""
+        if res is None:
+            return None
+        latest = order.publish(number, res, lambda data: self.cache.set(key, data, ttl))
+        logger.debug("Fetched features from API, stored in cache")
+        return latest
+
     # Loads features with an in-memory cache in front using stale-while-revalidate approach
     def load_features(
         self,
@@ -593,34 +680,34 @@ class FeatureRepository(object):
         # Per-key coalescing for the CDN path: on a miss only the first thread fetches,
         # others wait on the lock and take its result, also when it failed.
         # A forced refresh always fetches, so it would only queue here for nothing.
-        if force_refresh:
-            res = self._fetch_features(api_host, client_key, decryption_key)
-            if res is not None:
-                self.cache.set(key, res, ttl)
-                logger.debug("Fetched features from API, stored in cache")
-        else:
-            with self._sync_key_lock(key) as (entry, seen):
-                cached = self.cache.get(key)
-                if cached:
-                    return cached
-                if entry.has_outcome(seen, decryption_key):
-                    return entry.outcome()
-                try:
-                    res = self._fetch_features(api_host, client_key, decryption_key)
-                except Exception as e:
-                    entry.finish(decryption_key, None, e)
-                    raise
-                entry.finish(decryption_key, res)
-                if res is not None:
-                    self.cache.set(key, res, ttl)
-                    logger.debug("Fetched features from API, stored in cache")
+        with self._fetch_order(key) as order:
+            if force_refresh:
+                number = order.start()
+                res = self._fetch_features(api_host, client_key, decryption_key)
+                res = self._publish_fetched(order, number, key, res, ttl)
+            else:
+                with self._sync_key_lock(key) as (entry, seen):
+                    cached = self.cache.get(key)
+                    if cached:
+                        return cached
+                    if entry.has_outcome(seen, decryption_key):
+                        return entry.outcome()
+                    number = order.start()
+                    try:
+                        res = self._fetch_features(api_host, client_key, decryption_key)
+                    except Exception as e:
+                        entry.finish(decryption_key, None, e)
+                        raise
+                    res = self._publish_fetched(order, number, key, res, ttl)
+                    entry.finish(decryption_key, res)
 
-        # Notify outside the lock: a callback is user code, and one that loads
-        # this same key again after clearing the cache would deadlock on a
-        # non-reentrant lock we still held.
-        if res is not None:
-            self._notify_feature_update_callbacks(res)
-        return res
+            # Notify outside the lock: a callback is user code, and one that loads
+            # this same key again after clearing the cache would deadlock on a
+            # non-reentrant lock we still held.
+            if res is None:
+                return None
+            order.notify(self._notify_feature_update_callbacks)
+            return order.latest
 
     async def load_features_async(
         self,
@@ -657,33 +744,33 @@ class FeatureRepository(object):
         # so concurrent coroutines for the same key wait and then take its result,
         # also when it failed, instead of each issuing a fetch.
         # A forced refresh always fetches, so it would only queue here for nothing.
-        if force_refresh:
-            res = await self._fetch_features_async(api_host, client_key, decryption_key)
-            if res is not None:
-                self.cache.set(key, res, ttl)
-                logger.debug("Fetched features from API, stored in cache")
-        else:
-            async with self._async_key_lock(key) as (entry, seen):
-                cached = self.cache.get(key)
-                if cached:
-                    return cached
-                if entry.has_outcome(seen, decryption_key):
-                    return entry.outcome()
-                try:
-                    res = await self._fetch_features_async(api_host, client_key, decryption_key)
-                except Exception as e:
-                    entry.finish(decryption_key, None, e)
-                    raise
-                entry.finish(decryption_key, res)
-                if res is not None:
-                    self.cache.set(key, res, ttl)
-                    logger.debug("Fetched features from API, stored in cache")
+        with self._fetch_order(key) as order:
+            if force_refresh:
+                number = order.start()
+                res = await self._fetch_features_async(api_host, client_key, decryption_key)
+                res = self._publish_fetched(order, number, key, res, ttl)
+            else:
+                async with self._async_key_lock(key) as (entry, seen):
+                    cached = self.cache.get(key)
+                    if cached:
+                        return cached
+                    if entry.has_outcome(seen, decryption_key):
+                        return entry.outcome()
+                    number = order.start()
+                    try:
+                        res = await self._fetch_features_async(api_host, client_key, decryption_key)
+                    except Exception as e:
+                        entry.finish(decryption_key, None, e)
+                        raise
+                    res = self._publish_fetched(order, number, key, res, ttl)
+                    entry.finish(decryption_key, res)
 
-        # Same reason as the sync path: callbacks are user code and must not
-        # run while this key's coalescing lock is held.
-        if res is not None:
-            self._notify_feature_update_callbacks(res)
-        return res
+            # Same reason as the sync path: callbacks are user code and must not
+            # run while this key's coalescing lock is held.
+            if res is None:
+                return None
+            order.notify(self._notify_feature_update_callbacks)
+            return order.latest
 
     @property
     def user_agent_suffix(self) -> Optional[str]:
@@ -1026,15 +1113,16 @@ class FeatureRepository(object):
                     break  # Stop event was set
                 
                 logger.debug("Background refresh for Features - started")
-                res = self._fetch_features(api_host, client_key, decryption_key)
-                if res is not None:
-                    cache_key = api_host + "::" + client_key
-                    self.cache.set(cache_key, res, ttl)
-                    logger.debug("Background refresh completed")
-                    # Notify callbacks about fresh features
-                    self._notify_feature_update_callbacks(res)
-                else:
-                    logger.warning("Background refresh failed")
+                cache_key = api_host + "::" + client_key
+                with self._fetch_order(cache_key) as order:
+                    number = order.start()
+                    res = self._fetch_features(api_host, client_key, decryption_key)
+                    if self._publish_fetched(order, number, cache_key, res, ttl) is not None:
+                        logger.debug("Background refresh completed")
+                        # Notify callbacks about fresh features
+                        order.notify(self._notify_feature_update_callbacks)
+                    else:
+                        logger.warning("Background refresh failed")
             except Exception as e:
                 logger.warning(f"Background refresh error: {e}")
     
@@ -1388,8 +1476,12 @@ class GrowthBook(object):
         key = self._api_host + "::" + self._client_key
 
         if data is not None:
-            self._ingest_payload(data)
-            feature_repo.save_in_cache(key, data, self._cache_ttl)
+            # Save first: from then on, an older fetch can't publish its result.
+            # A cache that fails to save must not hold back the update.
+            try:
+                feature_repo.save_in_cache(key, data, self._cache_ttl)
+            finally:
+                self._ingest_payload(data)
 
     def _dispatch_sse_event(self, event_data: Dict[str, Any]) -> None:
         event_type = event_data.get('type')

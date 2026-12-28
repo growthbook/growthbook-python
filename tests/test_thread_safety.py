@@ -425,3 +425,142 @@ async def test_forced_refreshes_run_in_parallel_in_coroutines():
 
     assert results == [FEATURES] * 3
     repo.clear_cache()
+
+
+def payload(value):
+    return {"features": {"flag": {"defaultValue": value}}}
+
+
+CACHE_KEY = "https://cdn.growthbook.io::sdk-abc123"
+
+
+@pytest.mark.parametrize("newer", ["forced refresh", "streamed payload"])
+def test_older_fetch_does_not_replace_a_newer_result(newer):
+    """The first fetch starts before the flag changes and ends after the newer
+    result is in, so its response is out of date."""
+    repo = FeatureRepository()
+    seen = []
+    repo.add_feature_update_callback(seen.append)
+    old_started = threading.Event()
+    release_old = threading.Event()
+    results = []
+
+    def fetch(api_host, client_key, decryption_key=""):
+        if not old_started.is_set():
+            old_started.set()
+            release_old.wait(10)
+            return payload("old")
+        return payload("new")
+
+    def load(**kwargs):
+        return repo.load_features("https://cdn.growthbook.io", "sdk-abc123", **kwargs)
+
+    with patch.object(repo, "_fetch_features", side_effect=fetch):
+        worker = threading.Thread(target=lambda: results.append(load()), daemon=True)
+        worker.start()
+        assert old_started.wait(10)
+        if newer == "forced refresh":
+            assert load(force_refresh=True) == payload("new")
+        else:
+            repo.save_in_cache(CACHE_KEY, payload("new"))
+        release_old.set()
+        worker.join(timeout=10)
+
+    assert not worker.is_alive()
+    assert repo.cache.get(CACHE_KEY) == payload("new")
+    assert results == [payload("new")]
+    assert seen == [payload("new")]
+    assert repo._fetch_orders == {}
+
+
+@pytest.mark.asyncio
+async def test_older_async_fetch_does_not_replace_a_newer_result():
+    repo = FeatureRepository()
+    seen = []
+    repo.add_feature_update_callback(seen.append)
+    release_old = asyncio.Event()
+    calls = []
+
+    async def fetch(api_host, client_key, decryption_key=""):
+        calls.append(1)
+        if len(calls) == 1:
+            await release_old.wait()
+            return payload("old")
+        return payload("new")
+
+    def load(**kwargs):
+        return repo.load_features_async("https://cdn.growthbook.io", "sdk-abc123", **kwargs)
+
+    with patch.object(repo, "_fetch_features_async", side_effect=fetch):
+        older = asyncio.create_task(load())
+        await asyncio.sleep(0.05)
+        assert await load(force_refresh=True) == payload("new")
+        release_old.set()
+        assert await asyncio.wait_for(older, timeout=5) == payload("new")
+
+    assert repo.cache.get(CACHE_KEY) == payload("new")
+    assert seen == [payload("new")]
+    assert repo._fetch_orders == {}
+
+
+def test_older_fetch_is_used_when_the_newer_one_failed():
+    repo = FeatureRepository()
+    old_started = threading.Event()
+    release_old = threading.Event()
+    results = []
+
+    def fetch(api_host, client_key, decryption_key=""):
+        if not old_started.is_set():
+            old_started.set()
+            release_old.wait(10)
+            return payload("old")
+        return None
+
+    def load(**kwargs):
+        return repo.load_features("https://cdn.growthbook.io", "sdk-abc123", **kwargs)
+
+    with patch.object(repo, "_fetch_features", side_effect=fetch):
+        worker = threading.Thread(target=lambda: results.append(load()), daemon=True)
+        worker.start()
+        assert old_started.wait(10)
+        assert load(force_refresh=True) is None
+        release_old.set()
+        worker.join(timeout=10)
+
+    assert results == [payload("old")]
+    assert repo.cache.get(CACHE_KEY) == payload("old")
+
+
+def test_callbacks_end_with_the_newest_result():
+    """The newer result arrives while callbacks still run for the older one:
+    callbacks later in the list must not be left with the old flags."""
+    repo = FeatureRepository()
+    old_notifying = threading.Event()
+    release_old = threading.Event()
+    seen = []
+
+    def slow_callback(data):
+        if data == payload("old"):
+            old_notifying.set()
+            release_old.wait(10)
+
+    repo.add_feature_update_callback(slow_callback)
+    repo.add_feature_update_callback(seen.append)
+    results = []
+
+    def load():
+        results.append(repo.load_features(
+            "https://cdn.growthbook.io", "sdk-abc123", force_refresh=True))
+
+    with patch.object(repo, "_fetch_features", side_effect=[payload("old"), payload("new")]):
+        worker = threading.Thread(target=load, daemon=True)
+        worker.start()
+        assert old_notifying.wait(10)
+        load()  # returns although callbacks still run in the other thread
+        release_old.set()
+        worker.join(timeout=10)
+
+    assert not worker.is_alive()
+    assert seen[-1] == payload("new")
+    assert results == [payload("new")] * 2
+    assert repo._fetch_orders == {}
