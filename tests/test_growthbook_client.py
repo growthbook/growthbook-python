@@ -1898,3 +1898,21 @@ async def test_run_experiment_url_targeting_prefers_user_context_url(user_url, o
             result = await client.run(exp, UserContext(attributes={"id": "1"}, url=user_url))
 
     assert result.inExperiment is included
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("user_groups, experiment_groups, expected", [
+    ({}, ["internal"], False),
+    ({"beta": True}, ["internal", "beta"], True),
+])
+async def test_user_without_an_entry_for_a_group_is_not_in_it(user_groups, experiment_groups, expected):
+    client = GrowthBookClient()
+    try:
+        await client.set_features({})
+        result = await client.run(
+            Experiment(key="my-test", variations=[0, 1], groups=experiment_groups),
+            UserContext(attributes={"id": "123"}, groups=user_groups),
+        )
+        assert result.inExperiment is expected
+    finally:
+        await client.close()
