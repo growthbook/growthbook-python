@@ -554,6 +554,10 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
         async def refresh_loop() -> None:
             failures = 0
             try:
+                if bypass_cache:
+                    # The client has just loaded the features, and without the
+                    # cache a poll right away would request them again
+                    await asyncio.sleep(interval)
                 while not self._stop_event.is_set():
                     async with self.refresh_operation() as should_refresh:
                         if should_refresh:

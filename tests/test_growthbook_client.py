@@ -2005,7 +2005,7 @@ async def test_polling_backs_off_when_fetch_returns_none():
 
     async def record_sleep(delay, *args, **kwargs):
         sleeps.append(delay)
-        if len(sleeps) == 5:
+        if len(sleeps) == 6:
             repo._stop_event.set()
         await real_sleep(0)
 
@@ -2016,7 +2016,9 @@ async def test_polling_backs_off_when_fetch_returns_none():
         await asyncio.wait_for(task, timeout=5)
     await repo.stop_refresh()
 
-    assert len(sleeps) == 5, sleeps
+    assert len(sleeps) == 6, sleeps
+    # The first poll waits for the interval, because the client has just loaded.
+    assert sleeps.pop(0) == 10
     # Three failures: growing waits, never shorter than the interval.
     assert 10 <= sleeps[0] < 20
     assert 20 <= sleeps[1] < 40
@@ -2102,7 +2104,8 @@ async def test_poll_does_not_roll_back_an_sse_update_applied_during_its_fetch():
         return older
 
     async def stop_after_one_cycle(delay, *args, **kwargs):
-        repo._stop_event.set()
+        if fetches:  # not on the wait before the first poll
+            repo._stop_event.set()
         await real_sleep(0)
 
     with patch.object(repo, "_fetch_and_decode_async", side_effect=fetch_while_sse_lands), \
@@ -2133,3 +2136,29 @@ def test_polling_interval_validation():
     # NaN passes both range comparisons; infinity is rejected too.
     assert v(float("nan")) is None
     assert v(float("inf")) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("strategy", [None, FeatureRefreshStrategy.SERVER_SENT_EVENTS])
+async def test_polling_does_not_repeat_the_initial_request(strategy):
+    EnhancedFeatureRepository._instances = {}
+    with patch.object(EnhancedFeatureRepository, "_fetch_features_async",
+                      new_callable=AsyncMock, return_value={"features": {}}) as fetch, \
+         patch.object(EnhancedFeatureRepository, "startAutoRefresh"), \
+         patch.object(EnhancedFeatureRepository, "stopAutoRefresh"):
+        client = GrowthBookClient(Options(
+            api_host="https://localhost.growthbook.io", client_key="sdk-first-poll",
+            refresh_strategy=strategy, polling_interval=0.3,
+        ))
+        try:
+            assert await client.initialize()
+            await asyncio.sleep(0.1)
+            assert fetch.await_count == 1
+
+            for _ in range(50):  # the first poll comes after the interval
+                if fetch.await_count > 1:
+                    break
+                await asyncio.sleep(0.1)
+            assert fetch.await_count > 1
+        finally:
+            await client.close()
