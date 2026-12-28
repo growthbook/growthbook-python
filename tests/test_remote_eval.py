@@ -958,6 +958,44 @@ async def test_async_inflight_coalescing():
 
 
 @pytest.mark.asyncio
+async def test_cancelled_remote_eval_waiter_preserves_shared_result():
+    started = asyncio.Event()
+    finish = asyncio.Event()
+    calls = []
+
+    async def slow_post(api_host, client_key, payload):
+        calls.append(payload)
+        started.set()
+        await finish.wait()
+        return DEFAULT_BODY
+
+    client = await _make_async_client(slow_post)
+    context = UserContext(attributes={"id": "shared"})
+    tasks = []
+    try:
+        leader = asyncio.create_task(client.is_on("flag1", context))
+        tasks.append(leader)
+        await asyncio.wait_for(started.wait(), timeout=1)
+
+        cancelled = asyncio.create_task(client.is_on("flag1", context))
+        follower = asyncio.create_task(client.is_on("flag1", context))
+        tasks.extend([cancelled, follower])
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await cancelled
+
+        finish.set()
+        assert await leader is True
+        assert await follower is True
+        assert len(calls) == 1
+    finally:
+        finish.set()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        await client.close()
+
+
+@pytest.mark.asyncio
 async def test_async_lru_eviction():
     """Cache size 2: three distinct users in order A,B,C then A again -> A is a miss."""
     calls = []
