@@ -1970,8 +1970,85 @@ async def test_streamed_features_are_applied_when_the_cache_fails_to_save():
     EnhancedFeatureRepository._instances = {}
     repo = EnhancedFeatureRepository("https://cdn.growthbook.io", "sdk-failing-cache")
     features = {"flag": {"defaultValue": "streamed"}}
+    repo.save_in_cache("https://cdn.growthbook.io::sdk-failing-cache", {"features": {}})
 
     with patch.object(repo.cache, "set", side_effect=ConnectionError("cache is down")):
         await repo._handle_sse_event({"type": "features", "data": json.dumps({"features": features})})
 
     assert repo._feature_cache.get_current_state()["features"] == features
+
+
+FULL_PAYLOAD = {
+    "features": {"flag": {"defaultValue": "full"}},
+    "savedGroups": {"group": ["1"]},
+    "contextualBandits": {"bandit": {}},
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [
+    {"features": {"flag": {"defaultValue": "streamed"}}},
+    {"savedGroups": {"group": ["2"]}},
+    {"savedGroups": {}},
+])
+async def test_streamed_sections_are_merged_into_the_cached_response(streamed):
+    """A client created later starts from the cache, so sections that the
+    event leaves out must still be there."""
+    EnhancedFeatureRepository._instances = {}
+    repo = EnhancedFeatureRepository("https://cdn.growthbook.io", "sdk-streamed-sections")
+    repo.save_in_cache("https://cdn.growthbook.io::sdk-streamed-sections", FULL_PAYLOAD)
+
+    await repo._handle_sse_event({"type": "features", "data": json.dumps(streamed)})
+
+    with patch.object(repo, "_fetch_features_async", side_effect=AssertionError("must use the cache")):
+        cached = await repo.load_features_async("https://cdn.growthbook.io", "sdk-streamed-sections")
+    assert cached == {**FULL_PAYLOAD, **streamed}
+
+
+@pytest.mark.asyncio
+async def test_streamed_features_are_not_cached_without_a_full_response():
+    """The cached response has expired, so the omitted sections are unknown."""
+    EnhancedFeatureRepository._instances = {}
+    repo = EnhancedFeatureRepository("https://cdn.growthbook.io", "sdk-expired-cache")
+    repo.save_in_cache("https://cdn.growthbook.io::sdk-expired-cache", FULL_PAYLOAD, ttl=-1)
+    features = {"flag": {"defaultValue": "streamed"}}
+    await repo._handle_sse_event({"type": "features", "data": json.dumps({"features": features})})
+
+    assert repo._feature_cache.get_current_state()["features"] == features
+    with patch.object(repo, "_fetch_features_async", return_value=FULL_PAYLOAD) as fetch:
+        loaded = await repo.load_features_async("https://cdn.growthbook.io", "sdk-expired-cache")
+    fetch.assert_awaited_once()
+    assert loaded == FULL_PAYLOAD
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streamed", [
+    {"features": {"flag": {"defaultValue": "streamed"}}},
+    {"savedGroups": {"group": ["2"]}},
+])
+async def test_running_fetch_is_combined_with_streamed_sections(streamed):
+    """Each section comes from the newest source that has it."""
+    EnhancedFeatureRepository._instances = {}
+    repo = EnhancedFeatureRepository("https://cdn.growthbook.io", "sdk-combined-sections")
+    seen = []
+    repo.add_feature_update_callback(seen.append)
+    fetching = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_fetch(api_host, client_key, decryption_key=""):
+        fetching.set()
+        await release.wait()
+        return FULL_PAYLOAD
+
+    with patch.object(repo, "_fetch_features_async", side_effect=slow_fetch):
+        refresh = asyncio.create_task(repo._handle_sse_event({"type": "features-updated"}))
+        await asyncio.wait_for(fetching.wait(), timeout=5)
+        await repo._handle_sse_event({"type": "features", "data": json.dumps(streamed)})
+        release.set()
+        await asyncio.wait_for(refresh, timeout=5)
+
+    expected = {**FULL_PAYLOAD, **streamed}
+    assert repo.cache.get("https://cdn.growthbook.io::sdk-combined-sections") == expected
+    assert repo._feature_cache.get_current_state() == expected
+    assert seen == [expected]
+    assert repo._fetch_orders == {}

@@ -165,7 +165,7 @@ class _FetchOrder:
     """Order of the running fetches of one cache key. They can overlap, so an
     older response may arrive last: it must not replace a newer one."""
 
-    __slots__ = ("users", "latest", "_lock", "_started", "_published", "_notified", "_notifying")
+    __slots__ = ("users", "latest", "_lock", "_started", "_published", "_notified", "_notifying", "_streamed")
 
     def __init__(self) -> None:
         self.users = 0
@@ -175,6 +175,8 @@ class _FetchOrder:
         self._published = 0
         self._notified = 0
         self._notifying = False
+        # Section name -> (number, value) of what the server pushed meanwhile
+        self._streamed: Dict[str, Tuple[int, Any]] = {}
 
     def start(self) -> int:
         """Number a fetch that is about to start."""
@@ -184,13 +186,31 @@ class _FetchOrder:
 
     def publish(self, number: int, result: Dict[str, Any], save: Callable[[Dict[str, Any]], None]) -> Dict[str, Any]:
         """Save a result, unless a fetch that started later already did.
+        Sections that were streamed after the fetch started are kept.
         Returns the newest result."""
         with self._lock:
             if self.latest is None or number > self._published:
+                newer = {name: value for name, (at, value) in self._streamed.items() if at > number}
+                if newer:
+                    result = {**result, **newer}
                 save(result)
                 self._published = number
                 self.latest = result
             return self.latest
+
+    def stream(self, sections: Dict[str, Any], load: Callable[[], Optional[Dict[str, Any]]],
+               save: Callable[[Dict[str, Any]], None]) -> None:
+        """Merge streamed sections into the cached response. Without one there
+        is nothing to complete them with, so they are not saved on their own."""
+        with self._lock:
+            self._started += 1
+            for name, value in sections.items():
+                self._streamed[name] = (self._started, value)
+            if self.latest is not None:
+                self.latest = {**self.latest, **sections}
+            cached = load()
+            if cached is not None:
+                save({**cached, **sections})
 
     def notify(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         """Pass on the newest result, without holding the lock meanwhile.
@@ -529,10 +549,18 @@ class FeatureRepository(object):
             order.publish(order.start(), res, lambda data: self.cache.set(key, data, ttl))
 
     def _save_streamed_payload(self, api_host: str, client_key: str, data: Dict[str, Any], ttl: int) -> None:
-        """Cache a payload that the server pushed. One without features is not
-        complete, so it must not take the place of a full response."""
-        if data.get("features") is not None:
-            self.save_in_cache(self._compute_cache_key(api_host, client_key), data, ttl)
+        """Update the cached response with a payload that the server pushed.
+        The payload may leave out sections, which keep their cached values."""
+        sections = {
+            name: data[name]
+            for name in ("features", "savedGroups", "contextualBandits")
+            if data.get(name) is not None
+        }
+        if not sections:
+            return
+        key = self._compute_cache_key(api_host, client_key)
+        with self._fetch_order(key) as order:
+            order.stream(sections, lambda: self.cache.get(key), lambda res: self.cache.set(key, res, ttl))
 
     def add_feature_update_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         """Add a callback to be notified when features are updated due to cache expiry"""
