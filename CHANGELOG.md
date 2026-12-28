@@ -1,5 +1,19 @@
 # Changelog
 
+## [4.1.3](https://github.com/growthbook/growthbook-python/compare/v4.1.2...v4.1.3) (2026-12-28)
+
+
+### Bug Fixes
+
+* keep the caller's dicts when an instance is destroyed ([#199](https://github.com/growthbook/growthbook-python/issues/199)) ([5e0d34e](https://github.com/growthbook/growthbook-python/commit/5e0d34ebea01d0aaa43ce8b3784e9cce62b7080a))
+* log invalid experiment URL patterns ([#197](https://github.com/growthbook/growthbook-python/issues/197)) ([682f552](https://github.com/growthbook/growthbook-python/commit/682f552a0a7797d2a73e0580153d05940bf31256))
+* match experiment url against UserContext.url in async client ([#193](https://github.com/growthbook/growthbook-python/issues/193)) ([101f8ca](https://github.com/growthbook/growthbook-python/commit/101f8ca5024da39dabe2ca584cf2d0a6e9faefae))
+* recover the async client after a failed initial feature load ([#192](https://github.com/growthbook/growthbook-python/issues/192)) ([c8bc6d0](https://github.com/growthbook/growthbook-python/commit/c8bc6d0d90510b220255fd3db5ff339acd00a1e4))
+* save sticky buckets found through the fallback attribute ([#194](https://github.com/growthbook/growthbook-python/issues/194)) ([a034c95](https://github.com/growthbook/growthbook-python/commit/a034c95ed8642c5656e72f207f7d0c9d6b68f15e))
+* skip group experiments for users without an entry for the group ([#198](https://github.com/growthbook/growthbook-python/issues/198)) ([5e0aef6](https://github.com/growthbook/growthbook-python/commit/5e0aef6f7f6f7a385419361a2d923ef2dd222a16))
+* **tracking:** drop only the event that cannot be serialized, not the batch ([#196](https://github.com/growthbook/growthbook-python/issues/196)) ([fd60c86](https://github.com/growthbook/growthbook-python/commit/fd60c861e968e1caebaffdc44183474bcb5dc0ea))
+* **tracking:** snapshot log_event properties when events are queued ([#191](https://github.com/growthbook/growthbook-python/issues/191)) ([2f68c9d](https://github.com/growthbook/growthbook-python/commit/2f68c9d6e1752049724d45639db868911a052229))
+
 ## [4.1.2](https://github.com/growthbook/growthbook-python/compare/v4.1.1...v4.1.2) (2026-12-25)
 
 
