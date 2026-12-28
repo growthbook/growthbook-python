@@ -1005,7 +1005,8 @@ def _urlIsValid(url: Optional[str], pattern: str) -> bool:
         if r.search(pathOnly):
             return True
         return False
-    except Exception:
+    except Exception as e:
+        logger.warning("Invalid experiment URL regex %r: %s", pattern, e)
         return True
 
 def getEqualWeights(numVariations: int) -> List[float]:
@@ -1522,7 +1523,9 @@ def _get_sticky_bucket_assignments(evalContext: EvaluationContext,
     resolved_attr, hashValue = _getHashValue(attr=attr, eval_context=evalContext)
     key = f"{resolved_attr}||{hashValue}"
     if key in evalContext.user.sticky_bucket_assignment_docs:
-        merged = evalContext.user.sticky_bucket_assignment_docs[key].get("assignments", {})
+        # Copy: merging the fallback into the stored doc would make the new
+        # assignment look already saved, so it would never be persisted.
+        merged = dict(evalContext.user.sticky_bucket_assignment_docs[key].get("assignments", {}))
 
     # Search for docs stored for fallback attribute
     if fallback:
@@ -1761,7 +1764,7 @@ def _run_experiment(experiment: Experiment[Any],
             expGroups = evalContext.user.groups or {}
             matched = False
             for group in experiment.groups:
-                if expGroups[group]:
+                if expGroups.get(group):
                     matched = True
             if not matched:
                 logger.debug(
@@ -1774,7 +1777,7 @@ def _run_experiment(experiment: Experiment[Any],
 
     # 8.2. If experiment.url is set, see if it's valid
     if experiment.url:
-        if not _urlIsValid(url=evalContext.global_ctx.options.url, pattern=experiment.url):
+        if not _urlIsValid(url=evalContext.user.url or evalContext.global_ctx.options.url, pattern=experiment.url):
             logger.debug(
                 "Skip experiment %s because current URL is not targeted",
                 experiment.key,
@@ -1865,7 +1868,11 @@ def _run_experiment(experiment: Experiment[Any],
                 # the write off the event loop, fire-and-forget).
                 evalContext.save_sticky_bucket_doc(doc)
             else:
-                result_ = evalContext.global_ctx.options.sticky_bucket_service.save_assignments(doc)
+                result_ = None
+                try:
+                    result_ = evalContext.global_ctx.options.sticky_bucket_service.save_assignments(doc)
+                except Exception:
+                    logger.exception("Sticky bucket save failed")
                 if inspect.iscoroutine(result_):
                     # Async service without client wiring: never awaited here
                     # (this code is synchronous). Close it to avoid a

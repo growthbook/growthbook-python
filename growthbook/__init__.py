@@ -133,5 +133,5 @@ __all__ = [
 ]
 
 # x-release-please-start-version
-__version__ = "4.1.1"
+__version__ = "4.1.2"
 # x-release-please-end

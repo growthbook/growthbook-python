@@ -199,7 +199,7 @@ class RequestContextPlugin(GrowthBookPlugin):
             # Extract query parameters
             query_params = {}
             if hasattr(request_obj, 'GET'):  # Django
-                query_params = dict(request_obj.GET)
+                query_params = dict(request_obj.GET.items())
             elif hasattr(request_obj, 'args'):  # Flask
                 query_params = dict(request_obj.args)
             elif hasattr(request_obj, 'query_params'):  # FastAPI
