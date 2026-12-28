@@ -307,7 +307,8 @@ The listener receives the raw payload dict (`features`, `savedGroups`, …) and
 runs *after* it has been applied, so evaluating a feature from inside the
 listener already sees the new definitions. It fires once per refresh — not once
 per evaluation — covering HTTP loads, the stale-while-revalidate background
-worker and streaming (SSE) updates. A listener that raises is logged and
+worker and streaming (SSE) updates. A refresh that returns the same content
+doesn't fire it again. A listener that raises is logged and
 skipped; it cannot break a refresh.
 
 Listeners run one after another, in registration order, and payloads are

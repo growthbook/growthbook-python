@@ -2160,3 +2160,105 @@ async def test_fire_and_forget_refresh_from_a_listener_is_still_delivered(mock_o
             assert seen == [("old", "old"), ("new", "new")]
         finally:
             await client.close()
+
+
+@pytest_asyncio.fixture
+async def client_and_refreshes():
+    """An initialized client, and the payloads its refresh listener got since."""
+    EnhancedFeatureRepository._instances = {}
+    client = GrowthBookClient(Options(api_host="https://localhost.growthbook.io", client_key="sdk-refresh"))
+    seen = []
+    client.add_feature_refresh_listener(seen.append)
+    # Without savedGroups, which the repository fills in for later refreshes
+    with patch('growthbook.FeatureRepository.load_features_async',
+               new_callable=AsyncMock, return_value={"features": {"flag": {"defaultValue": 1}}}), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.start_feature_refresh',
+               new_callable=AsyncMock), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.stop_refresh',
+               new_callable=AsyncMock):
+        await client.initialize()
+        assert len(seen) == 1
+        seen.clear()
+        yield client, seen
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_unchanged_refresh_does_not_notify_listeners(client_and_refreshes):
+    """Polling returns the same features most of the time."""
+    client, seen = client_and_refreshes
+
+    async def refresh(value, **sections):
+        await client._features_repository._handle_feature_update(
+            {"features": {"flag": {"defaultValue": value}}, **sections})
+
+    await refresh(1)
+    await refresh(1, savedGroups={})
+    assert seen == []
+
+    await refresh(True)  # equal to 1 in Python, but another value in JSON
+    await refresh(True)
+    assert len(seen) == 1
+
+    await refresh(True, savedGroups={"group": ["1"]})
+    await refresh(True, savedGroups={"group": ["1"]})
+    assert len(seen) == 2
+
+    await refresh(1)
+    assert len(seen) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["set_features", "set_payload"])
+async def test_setting_a_changed_dict_again_notifies_listeners(client_and_refreshes, method):
+    """The client already holds this dict, so it can't see what changed."""
+    client, seen = client_and_refreshes
+    features = {"flag": {"defaultValue": "before"}}
+    payload = {"features": features}
+    argument = features if method == "set_features" else payload
+
+    await getattr(client, method)(argument)
+    features["flag"]["defaultValue"] = "after"
+    await getattr(client, method)(argument)
+
+    assert len(seen) == 2
+    assert await client.get_feature_value("flag", None, UserContext()) == "after"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_task", [False, True])
+async def test_listener_that_refreshes_unchanged_features_settles(client_and_refreshes, via_task):
+    client, seen = client_and_refreshes
+    new = {"features": {"flag": {"defaultValue": 2}}}
+
+    async def refreshing_listener(payload):
+        refresh = client._features_repository._handle_feature_update(new)
+        await (asyncio.create_task(refresh) if via_task else refresh)
+
+    client.add_feature_refresh_listener(refreshing_listener)
+    await asyncio.wait_for(client._features_repository._handle_feature_update(new), timeout=5)
+    assert len(seen) == 1
+
+
+@pytest.mark.asyncio
+async def test_interrupted_delivery_is_repeated_on_an_unchanged_refresh(client_and_refreshes):
+    """The refresh was cancelled before every listener got the payload."""
+    client, seen = client_and_refreshes
+    interrupted = []
+
+    async def cancelled_once(payload):
+        if not interrupted:
+            interrupted.append(True)
+            raise asyncio.CancelledError()
+
+    late = []
+    client.add_feature_refresh_listener(cancelled_once)
+    client.add_feature_refresh_listener(late.append)
+    new = {"features": {"flag": {"defaultValue": 2}}}
+    with pytest.raises(asyncio.CancelledError):
+        await client._feature_update_callback(new)
+    assert late == []
+
+    await client._feature_update_callback(new)
+    await client._feature_update_callback(new)
+    assert late == [new]

@@ -18,6 +18,7 @@ import traceback
 from collections import OrderedDict
 from datetime import datetime
 from growthbook import FeatureRepository, feature_repo
+from .growthbook import _same_payload
 from contextlib import asynccontextmanager
 
 from .core import _eval_feature_and_report, _hash_string, _is_hashable, reduce_payload, run_experiment
@@ -866,8 +867,9 @@ class GrowthBookClient:
         the remaining listeners then get only the newer payload, never the one
         it superseded.
 
-        Fires on the initial load and on every refresh, whether driven by
-        streaming (SSE) or HTTP polling. Remote-eval mode emits no events:
+        Fires on the initial load and on every refresh that changes something,
+        whether driven by streaming (SSE) or HTTP polling, and on every
+        set_features() and set_payload(). Remote-eval mode emits no events:
         payloads there are per-user, so there is no client-wide "definitions
         changed" moment to report.
 
@@ -956,7 +958,7 @@ class GrowthBookClient:
             logger.exception("Error in event logger: %s", e)
 
     async def set_features(self, features: Dict[str, Any]) -> None:
-        await self._feature_update_callback({"features": features})
+        await self._update_features({"features": features}, only_if_changed=False)
 
     async def set_payload(self, payload: Dict[str, Any]) -> None:
         """Set features, saved groups, and contextual bandits from a full SDK
@@ -971,7 +973,7 @@ class GrowthBookClient:
             payload, self.options.decryption_key or ""
         )
         if data is not None:
-            await self._feature_update_callback(data)
+            await self._update_features(data, only_if_changed=False)
         
     
     async def _refresh_sticky_buckets(self, attributes: Dict[str, Any]) -> Dict[str, Any]:
@@ -1275,7 +1277,16 @@ class GrowthBookClient:
         )
 
     async def _feature_update_callback(self, features_data: Dict[str, Any]) -> None:
-        """Handle feature updates and manage global context"""
+        """Handle feature updates from the repository"""
+        await self._update_features(features_data, only_if_changed=True)
+
+    async def _update_features(self, features_data: Dict[str, Any], only_if_changed: bool) -> None:
+        """Apply a payload and deliver it to the refresh listeners.
+
+        With only_if_changed, a payload that changes nothing isn't delivered:
+        polling returns the same features most of the time. set_features and
+        set_payload always deliver, because the caller may have changed a dict
+        that we already hold, which looks unchanged here."""
         if not features_data:
             logger.warning("Warning: Received empty features data")
             return
@@ -1292,8 +1303,10 @@ class GrowthBookClient:
             # ordering lock: waiting for it would deadlock. Apply only; the
             # running loop delivers this payload once the listener returns,
             # so it can't be finished before the older one it interrupted.
-            await self._apply_payload(features_data)
-            self._latest_refresh_payload = features_data
+            changed = await self._apply_payload(features_data)
+            if changed or not only_if_changed:
+                self._latest_refresh_payload = features_data
+            latest = self._latest_refresh_payload
             if self._refresh_dispatch_token is not None:
                 # A dispatch is still running; its loop rechecks the latest
                 # payload after every listener, so it will deliver this one.
@@ -1302,14 +1315,17 @@ class GrowthBookClient:
             # didn't await). Deliver it ourselves, unless a newer payload has
             # replaced it or another dispatch already delivered it.
             async with self._refresh_order_lock:
-                if (self._latest_refresh_payload is features_data
-                        and self._delivered_refresh_payload is not features_data):
+                if (self._latest_refresh_payload is latest
+                        and self._delivered_refresh_payload is not latest):
                     await self._dispatch_feature_refresh()
             return
 
         async with self._refresh_order_lock:
-            await self._apply_payload(features_data)
-            self._latest_refresh_payload = features_data
+            changed = await self._apply_payload(features_data)
+            if changed or not only_if_changed:
+                self._latest_refresh_payload = features_data
+            elif self._delivered_refresh_payload is self._latest_refresh_payload:
+                return
             # Outside the context lock, which _apply_payload has released.
             await self._dispatch_feature_refresh()
 
@@ -1337,7 +1353,8 @@ class GrowthBookClient:
             _active_refresh_dispatches.reset(reset)
             self._refresh_dispatch_token = None
 
-    async def _apply_payload(self, features_data: Dict[str, Any]) -> None:
+    async def _apply_payload(self, features_data: Dict[str, Any]) -> bool:
+        """Returns whether this changed any section, or is the first payload."""
         async with self._context_lock:  # serializes concurrent updaters only
             prev = self._global_context
             # Mirror JS setPayload: sections absent from the update carry
@@ -1369,7 +1386,14 @@ class GrowthBookClient:
             payload = {**self._payload, **features_data}
             if "features" in features_data:
                 payload["features"] = features_to_dicts(features_data["features"])
+            # Compares the applied state, not the payloads: those may leave out
+            # sections, which means the same as before
+            changed = prev is None or any(
+                not _same_payload(payload.get(name) or {}, self._payload.get(name) or {})
+                for name in ("features", "savedGroups", "contextualBandits")
+            )
             self._payload = payload
+            return changed
 
     def reduce_payload(
         self,
