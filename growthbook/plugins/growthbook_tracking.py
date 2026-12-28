@@ -40,6 +40,14 @@ def _parse_string(value: Any) -> Optional[str]:
     return value if isinstance(value, str) else None
 
 
+def _parse_identifier(value: Any) -> Optional[str]:
+    from ..core import _hash_string, _is_hashable
+
+    if _is_hashable(value):
+        return _hash_string(value)
+    return _parse_string(value)
+
+
 def _build_event_payload(
     event_name: str,
     properties: Dict[str, Any],
@@ -57,14 +65,14 @@ def _build_event_payload(
         "sdk_version": sdk_version,
         "url": url or "",
         "context_json": nested,
-        "user_id": _parse_string(attributes.get("user_id")),
-        "device_id": _parse_string(
-            attributes.get("device_id")
-            or attributes.get("anonymous_id")
-            or attributes.get("id")
+        "user_id": _parse_identifier(attributes.get("user_id")),
+        "device_id": (
+            _parse_identifier(attributes.get("device_id"))
+            or _parse_identifier(attributes.get("anonymous_id"))
+            or _parse_identifier(attributes.get("id"))
         ),
-        "page_id": _parse_string(attributes.get("page_id")),
-        "session_id": _parse_string(attributes.get("session_id")),
+        "page_id": _parse_identifier(attributes.get("page_id")),
+        "session_id": _parse_identifier(attributes.get("session_id")),
     }
 
     # Optional UTM / page_title fields — omit rather than null
