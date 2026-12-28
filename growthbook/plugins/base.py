@@ -8,8 +8,9 @@ if TYPE_CHECKING:
 
     # The client object handed to plugin hooks. The two clients have different
     # surfaces (e.g. only the sync GrowthBook has get/set_attributes), so
-    # plugins must narrow before using client-specific members.
-    GrowthBookInstance = Union[GrowthBook, GrowthBookClient]
+    # plugins must narrow before using client-specific members. GrowthBook[Any]
+    # because a plugin is handed clients of any attributes type.
+    GrowthBookInstance = Union[GrowthBook[Any], GrowthBookClient]
 else:
     # Runtime placeholder: the precise union above would need runtime imports
     # of both client modules (circular). Checkers only ever see the branch

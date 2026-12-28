@@ -5,13 +5,13 @@ DO NOT EDIT. Regenerate from your features JSON instead.
 
 from typing import TYPE_CHECKING, Any, Dict, List, Literal, Optional, Union, overload
 
-from growthbook import FeatureResult, GrowthBook, GrowthBookClient, TrackingBuffer, UserContext
+from growthbook import AttributesT, FeatureResult, GrowthBook, GrowthBookClient, TrackingBuffer, UserContext
 
 
 FeatureKey = Literal['banner_text', 'dark_mode', 'donut_price', 'hero_layout', 'max_items', 'meal_overrides', 'promo_banner', 'recent_tabs']
 
 
-class TypedGrowthBook(GrowthBook):
+class TypedGrowthBook(GrowthBook[AttributesT]):
     """GrowthBook with strictly-typed feature keys (checker-only, runtime no-op)."""
 
     if TYPE_CHECKING:

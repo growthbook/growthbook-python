@@ -32,7 +32,7 @@ DO NOT EDIT. Regenerate from your features JSON instead.
 
 from typing import {typing_imports}
 
-from growthbook import FeatureResult, GrowthBook, GrowthBookClient, TrackingBuffer, UserContext
+from growthbook import AttributesT, FeatureResult, GrowthBook, GrowthBookClient, TrackingBuffer, UserContext
 
 '''
 
@@ -150,6 +150,9 @@ def extract_feature_types(
 def _client_class(feature_types: Dict[str, str], is_async: bool) -> str:
     name = "TypedGrowthBookClient" if is_async else "TypedGrowthBook"
     base = "GrowthBookClient" if is_async else "GrowthBook"
+    # The sync client stays generic over the app's attributes type, so
+    # TypedGrowthBook[AppAttributes] types feature keys and attributes both.
+    parent = base if is_async else "GrowthBook[AttributesT]"
     prefix = "async " if is_async else ""
     # The async overrides must stay signature-compatible with GrowthBookClient,
     # whose eval methods take a keyword-only per-request tracking_buffer.
@@ -159,7 +162,7 @@ def _client_class(feature_types: Dict[str, str], is_async: bool) -> str:
         else ""
     )
     lines = [
-        f"class {name}({base}):",
+        f"class {name}({parent}):",
         f'    """{base} with strictly-typed feature keys (checker-only, runtime no-op)."""',
         "",
         "    if TYPE_CHECKING:",

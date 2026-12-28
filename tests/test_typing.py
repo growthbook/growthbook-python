@@ -51,13 +51,13 @@ def mypy_error_lines(*paths: str, cwd: str = REPO_ROOT) -> Dict[str, Set[int]]:
     return errors
 
 
-def pyright_error_lines(*paths: str) -> Dict[str, Set[int]]:
+def pyright_error_lines(*paths: str, cwd: str = REPO_ROOT) -> Dict[str, Set[int]]:
     assert PYRIGHT is not None
     result = subprocess.run(
         [PYRIGHT, "--outputjson", *paths],
         capture_output=True,
         text=True,
-        cwd=REPO_ROOT,
+        cwd=cwd,
     )
     errors: Dict[str, Set[int]] = {}
     for diag in json.loads(result.stdout)["generalDiagnostics"]:
@@ -100,6 +100,96 @@ class TestRuntimeIntrospection:
 
         hints = typing.get_type_hints(Options)
         assert "tracking_plugins" in hints
+
+    def test_growthbook_takes_a_type_argument_at_runtime(self):
+        # GrowthBook[AppAttributes] is only for checkers: the client it builds
+        # is an ordinary GrowthBook holding the attributes it was given.
+        from typing import TypedDict
+
+        from growthbook import GrowthBook
+
+        class AppAttributes(TypedDict):
+            id: str
+            plan: str
+
+        attributes: AppAttributes = {"id": "1", "plan": "pro"}
+        gb = GrowthBook[AppAttributes](
+            attributes=attributes,
+            features={"limit": {"defaultValue": 1, "rules": [{"condition": {"plan": "pro"}, "force": 2}]}},
+        )
+        try:
+            assert type(gb) is GrowthBook
+            assert gb.get_attributes() is attributes
+            assert gb.get_feature_value("limit", 0) == 2
+            gb.set_attributes({"id": "1", "plan": "free"})
+            assert gb.get_feature_value("limit", 0) == 1
+        finally:
+            gb.destroy()
+
+    def test_growthbook_evaluates_from_any_mapping(self):
+        # Evaluation reads dicts only, so the Mapping the signatures accept is
+        # copied into one when it isn't a dict already.
+        from types import MappingProxyType
+
+        from growthbook import GrowthBook
+
+        gb = GrowthBook(
+            attributes=MappingProxyType({"id": "1", "plan": "pro"}),
+            features={"limit": {"defaultValue": 1, "rules": [{"condition": {"plan": "pro"}, "force": 2}]}},
+        )
+        try:
+            assert gb.get_feature_value("limit", 0) == 2
+            gb.set_attributes(MappingProxyType({"id": "1", "plan": "free"}))
+            assert gb.get_feature_value("limit", 0) == 1
+            gb.set_attributes(MappingProxyType({"id": "1", "plan": "pro"}))
+            assert gb.get_feature_value("limit", 0) == 2
+        finally:
+            gb.destroy()
+
+    def test_user_context_checker_signature_mirrors_its_fields(self):
+        # UserContext declares __init__ a second time, for checkers only, so
+        # that attributes can take any mapping. Nothing else may differ from
+        # the fields the real, generated __init__ is built from.
+        import ast
+        import inspect
+
+        from growthbook import common_types
+
+        module = ast.parse(inspect.getsource(common_types))
+        cls = next(n for n in module.body if isinstance(n, ast.ClassDef) and n.name == "UserContext")
+        fields = {
+            n.target.id: ast.unparse(n.annotation)
+            for n in cls.body
+            if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name)
+        }
+        init = next(n for n in ast.walk(cls) if isinstance(n, ast.FunctionDef) and n.name == "__init__")
+        declared = {a.arg: ast.unparse(a.annotation) for a in init.args.args[1:] if a.annotation}
+
+        assert list(declared) == list(fields)
+        assert declared.pop("attributes") == "Mapping[str, Any]"
+        assert fields.pop("attributes") == "Dict[str, Any]"
+        assert declared == fields
+
+    @pytest.mark.asyncio
+    async def test_user_context_evaluates_from_any_mapping(self):
+        from types import MappingProxyType
+
+        from growthbook import GrowthBookClient, UserContext
+
+        user = UserContext(attributes=MappingProxyType({"id": "1", "plan": "pro"}))
+        assert type(user.attributes) is dict
+        # A dict, which a TypedDict is, is kept as the same object
+        attributes = {"id": "1", "plan": "pro"}
+        assert UserContext(attributes=attributes).attributes is attributes
+
+        client = GrowthBookClient()
+        try:
+            await client.set_features(
+                {"limit": {"defaultValue": 1, "rules": [{"condition": {"plan": "pro"}, "force": 2}]}}
+            )
+            assert await client.get_feature_value("limit", 0, user) == 2
+        finally:
+            await client.close()
 
     def test_plugin_types_importable_from_root(self):
         from growthbook import GrowthBookPlugin, PluginLike  # noqa: F401
@@ -163,6 +253,47 @@ class TestGeneratedClientTyping:
         )
         errors = mypy_error_lines(str(snippet))
         assert errors.get("typed_usage.py", set()) == tagged_lines(str(snippet))
+
+    @pytest.mark.parametrize("checker", CHECKERS)
+    def test_typed_client_takes_an_attributes_type(self, generated_dir, checker):
+        # Typed feature keys and typed attributes on one client
+        snippet = generated_dir / "typed_attributes_usage.py"
+        snippet.write_text(
+            "from typing import Any, Dict, Literal, TypedDict\n"
+            "\n"
+            "from growthbook_features import TypedGrowthBook\n"
+            "\n"
+            "\n"
+            "class AppAttributes(TypedDict):\n"
+            "    id: str\n"
+            "    plan: Literal['free', 'pro']\n"
+            "\n"
+            "\n"
+            "app = TypedGrowthBook[AppAttributes](attributes={'id': '1', 'plan': 'pro'})\n"
+            "app.set_attributes({'id': '1', 'plan': 'free'})\n"
+            "plan: Literal['free', 'pro'] = app.get_attributes()['plan']\n"
+            "on: bool = app.is_on('dark_mode')\n"
+            "app.set_attributes({'id': '1', 'plan': 'premium'})  " + EXPECT_TAG + "\n"
+            "app.set_attributes({'id': '1'})  " + EXPECT_TAG + "\n"
+            "app.get_attributes()['nope']  " + EXPECT_TAG + "\n"
+            "app.is_on('buton_color')  " + EXPECT_TAG + "\n"
+            "\n"
+            "# Without a type argument, attributes are a plain dict as before\n"
+            "loose = TypedGrowthBook(attributes={'id': '1'})\n"
+            "loose.set_attributes({'id': 1, 'tags': ['a']})\n"
+            "attrs: Dict[str, Any] = loose.get_attributes()\n"
+            "loose.is_on('buton_color')  " + EXPECT_TAG + "\n",
+            encoding="utf-8",
+        )
+        if checker == "mypy":
+            errors = mypy_error_lines(str(snippet))
+        else:
+            # pyright resolves growthbook_features from its project directory
+            (generated_dir / "pyrightconfig.json").write_text(
+                json.dumps({"extraPaths": [REPO_ROOT]}), encoding="utf-8"
+            )
+            errors = pyright_error_lines(str(snippet), cwd=str(generated_dir))
+        assert errors.get("typed_attributes_usage.py", set()) == tagged_lines(str(snippet))
 
     def test_typed_async_client_strictness(self, generated_dir):
         # Also guards the generated `# type: ignore[override]` lines against

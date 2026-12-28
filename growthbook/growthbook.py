@@ -12,9 +12,9 @@ import warnings
 
 from abc import ABC, abstractmethod
 from dataclasses import replace
-from typing import TYPE_CHECKING, Optional, Any, Set, Tuple, List, Dict, Callable, cast
+from typing import TYPE_CHECKING, Optional, Any, Set, Tuple, List, Dict, Callable, Generic, Mapping, cast
 
-from typing_extensions import deprecated
+from typing_extensions import TypeVar, deprecated
 
 if TYPE_CHECKING:
     from .plugins.base import PluginLike
@@ -38,6 +38,7 @@ from .common_types import (
     FeatureRule,
     TrackingBuffer,
     TrackingDedupeKey,
+    attributes_dict,
     build_remote_eval_payload,
     features_from_dict,
     tracking_dedupe_key,
@@ -900,11 +901,20 @@ class FeatureRepository(object):
 # Singleton instance
 feature_repo = FeatureRepository()
 
-class GrowthBook(object):
+# The app's attributes type, as in GrowthBook[AppAttributes] with a TypedDict.
+# set_attributes and get_attributes are then checked against it. The default
+# leaves a plain GrowthBook typed as it always was.
+AttributesT = TypeVar("AttributesT", bound=Mapping[str, Any], default=Dict[str, Any])
+
+
+class GrowthBook(Generic[AttributesT]):
     def __init__(
         self,
         enabled: bool = True,
-        attributes: Optional[Dict[str, Any]] = None,
+        # Any mapping, so a TypedDict is accepted. Not AttributesT: checkers
+        # would infer it from the first dict passed here and then reject a
+        # later set_attributes with other keys or value types.
+        attributes: Optional[Mapping[str, Any]] = None,
         url: str = "",
         features: Optional[Dict[str, Any]] = None,
         qa_mode: bool = False,
@@ -978,7 +988,7 @@ class GrowthBook(object):
                 raise ValueError("stale_while_revalidate is not compatible with remote_eval")
 
         self._enabled = enabled
-        self._attributes = attributes if attributes is not None else {}
+        self._attributes: Dict[str, Any] = attributes_dict(attributes) if attributes is not None else {}
         self._url = url
         self._features: Dict[str, Feature] = {}
         self._saved_groups = saved_groups if saved_groups is not None else {}
@@ -1279,11 +1289,11 @@ class GrowthBook(object):
         return self._features
 
     @deprecated("setAttributes is deprecated, use set_attributes instead")
-    def setAttributes(self, attributes: Dict[str, Any]) -> None:
+    def setAttributes(self, attributes: AttributesT) -> None:
         return self.set_attributes(attributes)
 
-    def set_attributes(self, attributes: Dict[str, Any]) -> None:
-        self._attributes = attributes
+    def set_attributes(self, attributes: AttributesT) -> None:
+        self._attributes = attributes_dict(attributes)
         self.refresh_sticky_buckets()
         if self._remoteEval and self._client_key:
             # Blocking refetch — matches JS SDK semantics. Known cost of remote
@@ -1333,11 +1343,11 @@ class GrowthBook(object):
         return self._remote_group_ids
 
     @deprecated("getAttributes is deprecated, use get_attributes instead")
-    def getAttributes(self) -> Dict[str, Any]:
+    def getAttributes(self) -> AttributesT:
         return self.get_attributes()
 
-    def get_attributes(self) -> Dict[str, Any]:
-        return self._attributes
+    def get_attributes(self) -> AttributesT:
+        return cast(AttributesT, self._attributes)
 
     def destroy(self, timeout: float = 10) -> None:
         """Gracefully destroy the GrowthBook instance"""
