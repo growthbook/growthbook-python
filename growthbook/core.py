@@ -526,6 +526,19 @@ def _js_strict_equal(a: Any, b: Any) -> bool:
     return bool(a == b)
 
 
+def _matchesRegex(operator: str, pattern: Any, value: Any) -> bool:
+    """False for a pattern that Python can't compile, and for a value that isn't a string."""
+    try:
+        r = re.compile(pattern, re.IGNORECASE if operator.endswith("i") else 0)
+    except Exception as e:
+        logger.warning("Invalid %s pattern %r in a condition: %s", operator, pattern, e)
+        return False
+    try:
+        return bool(r.search(value))
+    except Exception:
+        return False
+
+
 def evalOperatorCondition(
     operator: str, attributeValue: Any, conditionValue: Any, savedGroups: Any,
     visited: Optional[Set[str]] = None,
@@ -583,33 +596,12 @@ def _eval_operator_condition(
             return False
         matches = isIn(values, attributeValue)
         return matches if operator == "$inGroup" else not matches
-    elif operator == "$regex":
-        try:
-            r = re.compile(conditionValue)
-            return bool(r.search(attributeValue))
-        except Exception:
-            return False
-    elif operator == "$regexi":
-        try:
-            r = re.compile(conditionValue, re.IGNORECASE)
-            return bool(r.search(attributeValue))
-        except Exception:
-            return False
-    elif operator == "$notRegex":
-        try:
-            r = re.compile(conditionValue)
-            return not bool(r.search(attributeValue))
-        except Exception:
-            # Same inverted-default trap as $ne: a missing attribute means
-            # re.search(None) raises, but the semantic answer for $notRegex
-            # is "the missing value doesn't match the regex" → True.
-            return True
-    elif operator == "$notRegexi":
-        try:
-            r = re.compile(conditionValue, re.IGNORECASE)
-            return not bool(r.search(attributeValue))
-        except Exception:
-            return True
+    elif operator in ("$regex", "$regexi"):
+        return _matchesRegex(operator, conditionValue, attributeValue)
+    elif operator in ("$notRegex", "$notRegexi"):
+        # Same inverted-default trap as $ne: a missing attribute doesn't
+        # match the regex, so the answer is True.
+        return not _matchesRegex(operator, conditionValue, attributeValue)
     elif operator == "$in":
         if not isinstance(conditionValue, list):
             return False
