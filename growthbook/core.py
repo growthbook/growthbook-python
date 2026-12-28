@@ -1774,7 +1774,7 @@ def _run_experiment(experiment: Experiment[Any],
 
     # 8.2. If experiment.url is set, see if it's valid
     if experiment.url:
-        if not _urlIsValid(url=evalContext.global_ctx.options.url, pattern=experiment.url):
+        if not _urlIsValid(url=evalContext.user.url or evalContext.global_ctx.options.url, pattern=experiment.url):
             logger.debug(
                 "Skip experiment %s because current URL is not targeted",
                 experiment.key,
