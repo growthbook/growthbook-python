@@ -45,6 +45,17 @@ class TestExtractFeatureTypes:
         # sorted for deterministic output
         assert list(extract_feature_types(payload)) == ["a", "b"]
 
+    @pytest.mark.parametrize(
+        "field,value",
+        [
+            ("experiments", []),
+            ("encryptedExperiments", "opaque"),
+        ],
+    )
+    def test_endpoint_payload_with_experiment_metadata(self, field, value):
+        payload = {"features": {"checkout": {"defaultValue": True}}, field: value}
+        assert extract_feature_types(payload) == {"checkout": "bool"}
+
     def test_bare_map(self):
         assert extract_feature_types({"f": {"defaultValue": True}}) == {"f": "bool"}
 
