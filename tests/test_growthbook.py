@@ -2538,6 +2538,19 @@ def test_dispatch_sse_event_features_updates_gb_state(make_gb_simple):
 
     assert "dark-mode" in gb.get_features()
 
+def test_dispatch_sse_event_features_keeps_cached_saved_groups(make_gb_simple):
+    """A 'features' event without savedGroups doesn't drop them from the cache."""
+    gb=make_gb_simple()
+    gb._client_key="sdk-streamed-sections"
+    key=gb._api_host+"::"+gb._client_key
+    streamed={"features":{"flag":{"defaultValue":"streamed"}}}
+    feature_repo.save_in_cache(key,{"features":{},"savedGroups":{"group":["1"]}})
+
+    gb._dispatch_sse_event({"type":"features","data":json.dumps(streamed)})
+
+    assert feature_repo.cache.get(key)=={**streamed,"savedGroups":{"group":["1"]}}
+    assert "flag" in gb.get_features()
+
 def test_gb_start_auto_refresh_raises_without_client_key(gb_factory):
     """startAutoRefresh throws ValueError if there is no client_key."""
     gb=gb_factory()

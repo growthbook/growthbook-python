@@ -11,8 +11,9 @@ import logging
 import warnings
 
 from abc import ABC, abstractmethod
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import replace
-from typing import TYPE_CHECKING, Optional, Any, Set, Tuple, List, Dict, Callable, cast
+from typing import TYPE_CHECKING, AsyncIterator, Iterator, Optional, Any, Set, Tuple, List, Dict, Callable, cast
 
 from typing_extensions import deprecated
 
@@ -110,22 +111,151 @@ class CacheEntry(object):
         self.expires = time() + self.ttl
 
 
+class _KeyLock:
+    """What callers of one cache key share: how many still need the entry, so
+    the last one out can drop it, and how the latest fetch ended.
+
+    A failed fetch leaves nothing in the cache. Without the outcome, callers
+    that waited for it would each repeat it one after another."""
+
+    __slots__ = ("waiters", "fetches", "_decryption_key", "_result", "_error")
+
+    def __init__(self) -> None:
+        self.waiters = 0
+        self.fetches = 0
+        self._decryption_key = ""
+        self._result: Optional[Dict[str, Any]] = None
+        self._error: Optional[Exception] = None
+
+    def finish(self, decryption_key: str, result: Optional[Dict[str, Any]],
+               error: Optional[Exception] = None) -> None:
+        self._decryption_key = decryption_key
+        self._result = result
+        self._error = error
+        self.fetches += 1
+
+    def has_outcome(self, seen: int, decryption_key: str) -> bool:
+        """Whether a fetch ended after the caller joined at `seen` fetches. The
+        key must match: decryption can fail for one caller and not another."""
+        return self.fetches > seen and self._decryption_key == decryption_key
+
+    def outcome(self) -> Optional[Dict[str, Any]]:
+        if self._error is not None:
+            raise self._error
+        return self._result
+
+
+class _SyncKeyLock(_KeyLock):
+    __slots__ = ("lock",)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lock = threading.Lock()
+
+
+class _AsyncKeyLock(_KeyLock):
+    __slots__ = ("lock",)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.lock = asyncio.Lock()
+
+
+class _FetchOrder:
+    """Order of the running fetches of one cache key. They can overlap, so an
+    older response may arrive last: it must not replace a newer one."""
+
+    __slots__ = ("users", "latest", "_lock", "_started", "_published", "_notified", "_notifying", "_streamed")
+
+    def __init__(self) -> None:
+        self.users = 0
+        self.latest: Optional[Dict[str, Any]] = None
+        self._lock = threading.Lock()
+        self._started = 0
+        self._published = 0
+        self._notified = 0
+        self._notifying = False
+        # Section name -> (number, value) of what the server pushed meanwhile
+        self._streamed: Dict[str, Tuple[int, Any]] = {}
+
+    def start(self) -> int:
+        """Number a fetch that is about to start."""
+        with self._lock:
+            self._started += 1
+            return self._started
+
+    def publish(self, number: int, result: Dict[str, Any], save: Callable[[Dict[str, Any]], None]) -> Dict[str, Any]:
+        """Save a result, unless a fetch that started later already did.
+        Sections that were streamed after the fetch started are kept.
+        Returns the newest result."""
+        with self._lock:
+            if self.latest is None or number > self._published:
+                newer = {name: value for name, (at, value) in self._streamed.items() if at > number}
+                if newer:
+                    result = {**result, **newer}
+                save(result)
+                self._published = number
+                self.latest = result
+            return self.latest
+
+    def stream(self, sections: Dict[str, Any], load: Callable[[], Optional[Dict[str, Any]]],
+               save: Callable[[Dict[str, Any]], None]) -> None:
+        """Merge streamed sections into the cached response. Without one there
+        is nothing to complete them with, so they are not saved on their own."""
+        with self._lock:
+            self._started += 1
+            for name, value in sections.items():
+                self._streamed[name] = (self._started, value)
+            if self.latest is not None:
+                self.latest = {**self.latest, **sections}
+            cached = load()
+            if cached is not None:
+                save({**cached, **sections})
+
+    def notify(self, callback: Callable[[Dict[str, Any]], None]) -> None:
+        """Pass on the newest result, without holding the lock meanwhile.
+
+        Only one caller at a time does this, and it repeats while newer results
+        arrive, so the last result that is passed on is always the newest."""
+        with self._lock:
+            if self._notifying:
+                return
+            self._notifying = True
+        try:
+            while True:
+                with self._lock:
+                    if self.latest is None or self._notified == self._published:
+                        self._notifying = False
+                        return
+                    self._notified = self._published
+                    result = self.latest
+                callback(result)
+        except BaseException:
+            with self._lock:
+                self._notifying = False
+            raise
+
+
 class InMemoryFeatureCache(AbstractFeatureCache):
     def __init__(self) -> None:
         self.cache: Dict[str, CacheEntry] = {}
+        self._lock = threading.Lock()
 
     def get(self, key: str) -> Optional[Dict[str, Any]]:
-        if key in self.cache:
-            entry = self.cache[key]
-            if entry.expires >= time():
-                return entry.value
+        with self._lock:
+            if key in self.cache:
+                entry = self.cache[key]
+                if entry.expires >= time():
+                    return entry.value
         return None
 
     def set(self, key: str, value: Dict[str, Any], ttl: int) -> None:
-        self.cache[key] = CacheEntry(value, ttl)
+        with self._lock:
+            self.cache[key] = CacheEntry(value, ttl)
 
     def clear(self) -> None:
-        self.cache.clear()
+        with self._lock:
+            self.cache.clear()
 
 class InMemoryStickyBucketService(AbstractStickyBucketService):
     def __init__(self) -> None:
@@ -382,6 +512,7 @@ class FeatureRepository(object):
         self.http_read_timeout: Optional[int] = None
         self.sse_client: Optional[SSEClient] = None
         self._feature_update_callbacks: List[Callable[[Dict[str, Any]], None]] = []
+        self._callbacks_lock = threading.Lock()
         
         # Background refresh support
         self._refresh_thread: Optional[threading.Thread] = None
@@ -393,6 +524,18 @@ class FeatureRepository(object):
         self._etag_cache: OrderedDict[str, Tuple[str, Dict[str, Any]]] = OrderedDict()
         self._max_etag_entries = 100
         self._etag_lock = threading.Lock()
+        # Per-key locks coalesce concurrent cache-miss fetches: on a miss only
+        # one thread/coroutine hits the API for a given cache key, the rest wait
+        # and then read the freshly-cached value (prevents cache-miss stampede).
+        self._key_locks: Dict[str, "_SyncKeyLock"] = {}
+        self._key_locks_guard = threading.Lock()
+        # Async locks are keyed by (event-loop id, cache key) so a lock bound to
+        # a finished loop is never reused on another loop (avoids cross-loop hang).
+        self._async_key_locks: Dict[Tuple[int, str], "_AsyncKeyLock"] = {}
+        self._async_key_locks_guard = threading.Lock()
+        # Shared by sync and async fetches, kept only while a key is in use
+        self._fetch_orders: Dict[str, _FetchOrder] = {}
+        self._fetch_orders_guard = threading.Lock()
 
     def set_cache(self, cache: AbstractFeatureCache) -> None:
         self.cache = cache
@@ -401,25 +544,133 @@ class FeatureRepository(object):
         self.cache.clear()
 
     def save_in_cache(self, key: str, res: Dict[str, Any], ttl: int = 600) -> None:
-        self.cache.set(key, res, ttl)
+        # Numbered like a fetch, so one that is already running can't replace it
+        with self._fetch_order(key) as order:
+            order.publish(order.start(), res, lambda data: self.cache.set(key, data, ttl))
+
+    def _save_streamed_payload(self, api_host: str, client_key: str, data: Dict[str, Any], ttl: int) -> None:
+        """Update the cached response with a payload that the server pushed.
+        The payload may leave out sections, which keep their cached values."""
+        sections = {
+            name: data[name]
+            for name in ("features", "savedGroups", "contextualBandits")
+            if data.get(name) is not None
+        }
+        if not sections:
+            return
+        key = self._compute_cache_key(api_host, client_key)
+        with self._fetch_order(key) as order:
+            order.stream(sections, lambda: self.cache.get(key), lambda res: self.cache.set(key, res, ttl))
 
     def add_feature_update_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         """Add a callback to be notified when features are updated due to cache expiry"""
-        if callback not in self._feature_update_callbacks:
-            self._feature_update_callbacks.append(callback)
+        with self._callbacks_lock:
+            if callback not in self._feature_update_callbacks:
+                self._feature_update_callbacks.append(callback)
 
     def remove_feature_update_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         """Remove a feature update callback"""
-        if callback in self._feature_update_callbacks:
-            self._feature_update_callbacks.remove(callback)
+        with self._callbacks_lock:
+            if callback in self._feature_update_callbacks:
+                self._feature_update_callbacks.remove(callback)
 
     def _notify_feature_update_callbacks(self, features_data: Dict[str, Any]) -> None:
         """Notify all registered callbacks about feature updates"""
-        for callback in self._feature_update_callbacks:
+        with self._callbacks_lock:
+            callbacks = self._feature_update_callbacks.copy()
+        for callback in callbacks:
             try:
                 callback(features_data)
             except Exception as e:
                 logger.warning(f"Error in feature update callback: {e}")
+
+    @contextmanager
+    def _fetch_order(self, key: str) -> Iterator[_FetchOrder]:
+        """The order of the fetches of a key, removed once nobody uses it. It
+        must be entered before a fetch and left after its result is passed on."""
+        with self._fetch_orders_guard:
+            order = self._fetch_orders.get(key)
+            if order is None:
+                order = _FetchOrder()
+                self._fetch_orders[key] = order
+            order.users += 1
+        try:
+            yield order
+        finally:
+            with self._fetch_orders_guard:
+                order.users -= 1
+                if order.users == 0:
+                    self._fetch_orders.pop(key, None)
+
+    @contextmanager
+    def _sync_key_lock(self, key: str) -> Iterator[Tuple[_KeyLock, int]]:
+        """Per-key coalescing lock, removed once nobody holds or waits for it.
+
+        Keeping entries forever grew the map by one lock per cache key ever
+        loaded, also after failed fetches and clear_cache(), so an app loading
+        changing SDK keys grew without bound. Same counting as
+        _async_key_lock: waiters are counted before blocking, so the entry
+        survives while anyone still needs it and the last one out drops it.
+
+        Yields the entry and its fetch count from when the caller joined."""
+        with self._key_locks_guard:
+            entry = self._key_locks.get(key)
+            if entry is None:
+                entry = _SyncKeyLock()
+                self._key_locks[key] = entry
+            entry.waiters += 1
+            seen = entry.fetches
+            lock = entry.lock
+        try:
+            with lock:
+                yield entry, seen
+        finally:
+            with self._key_locks_guard:
+                entry.waiters -= 1
+                if entry.waiters == 0:
+                    self._key_locks.pop(key, None)
+
+    @asynccontextmanager
+    async def _async_key_lock(self, key: str) -> AsyncIterator[Tuple[_KeyLock, int]]:
+        """Per-(loop, key) coalescing lock, removed once nobody holds it.
+
+        Keeping entries forever leaked: the key carries a loop id, and a
+        contended asyncio.Lock keeps a reference to the loop it was awaited on,
+        so every asyncio.run() that fetched left behind a lock and its closed
+        loop. A process driving async code per request from a sync framework
+        grew without bound.
+
+        Waiters are counted before awaiting, so the entry survives for as long
+        as anyone still needs it and the last one out drops it.
+
+        Yields the entry and its fetch count from when the caller joined."""
+        loop_id = id(asyncio.get_running_loop())
+        composite = (loop_id, key)
+        with self._async_key_locks_guard:
+            entry = self._async_key_locks.get(composite)
+            if entry is None:
+                entry = _AsyncKeyLock()
+                self._async_key_locks[composite] = entry
+            entry.waiters += 1
+            seen = entry.fetches
+            lock = entry.lock
+        try:
+            async with lock:
+                yield entry, seen
+        finally:
+            with self._async_key_locks_guard:
+                entry.waiters -= 1
+                if entry.waiters == 0:
+                    self._async_key_locks.pop(composite, None)
+
+    def _publish_fetched(self, order: _FetchOrder, number: int, key: str,
+                         res: Optional[Dict[str, Any]], ttl: int) -> Optional[Dict[str, Any]]:
+        """Cache a fetched payload. Returns the newest one for this key."""
+        if res is None:
+            return None
+        latest = order.publish(number, res, lambda data: self.cache.set(key, data, ttl))
+        logger.debug("Fetched features from API, stored in cache")
+        return latest
 
     # Loads features with an in-memory cache in front using stale-while-revalidate approach
     def load_features(
@@ -442,26 +693,55 @@ class FeatureRepository(object):
         # signals (proxy `features-updated`) actually trigger a refetch
         # instead of returning the stale entry.
         cached = None if force_refresh else self.cache.get(key)
-        if not cached:
-            if remote_eval:
-                if payload is None:
-                    logger.error("Payload is required for remote-eval POST request")
-                    return None
-                # Remote-eval responses are not encrypted (server is trusted).
-                res = self._fetch_and_decode_post(api_host, client_key, payload)
-            else:
-                res = self._fetch_features(api_host, client_key, decryption_key)
+        if cached:
+            return cached
+
+        # Remote-eval keeps its existing path (no coalescing lock): responses are per-user,
+        # and the async client already coalesces via `_remote_eval_inflight`.
+        # Global callbacks are skipped for the same cross-pollination reason as before.
+        if remote_eval:
+            if payload is None:
+                logger.error("Payload is required for remote-eval POST request")
+                return None
+            # Remote-eval responses are not encrypted (server is trusted).
+            res = self._fetch_and_decode_post(api_host,client_key,payload)
             if res is not None:
                 self.cache.set(key, res, ttl)
                 logger.debug("Fetched features from API, stored in cache")
-                # Skip global callbacks in remote-eval mode: responses are
-                # per-instance/per-user, so broadcasting would cross-pollute
-                # other GrowthBook instances sharing this singleton repo.
-                if not remote_eval:
-                    self._notify_feature_update_callbacks(res)
                 return res
-        return cached
+            return None
 
+        # Per-key coalescing for the CDN path: on a miss only the first thread fetches,
+        # others wait on the lock and take its result, also when it failed.
+        # A forced refresh always fetches, so it would only queue here for nothing.
+        with self._fetch_order(key) as order:
+            if force_refresh:
+                number = order.start()
+                res = self._fetch_features(api_host, client_key, decryption_key)
+                res = self._publish_fetched(order, number, key, res, ttl)
+            else:
+                with self._sync_key_lock(key) as (entry, seen):
+                    cached = self.cache.get(key)
+                    if cached:
+                        return cached
+                    if entry.has_outcome(seen, decryption_key):
+                        return entry.outcome()
+                    number = order.start()
+                    try:
+                        res = self._fetch_features(api_host, client_key, decryption_key)
+                    except Exception as e:
+                        entry.finish(decryption_key, None, e)
+                        raise
+                    res = self._publish_fetched(order, number, key, res, ttl)
+                    entry.finish(decryption_key, res)
+
+            # Notify outside the lock: a callback is user code, and one that loads
+            # this same key again after clearing the cache would deadlock on a
+            # non-reentrant lock we still held.
+            if res is None:
+                return None
+            order.notify(self._notify_feature_update_callbacks)
+            return order.latest
 
     async def load_features_async(
         self,
@@ -477,22 +757,55 @@ class FeatureRepository(object):
         key = self._compute_cache_key(api_host, client_key, remote_eval, payload, cache_key_attributes)
 
         cached = None if force_refresh else self.cache.get(key)
-        if not cached:
-            if remote_eval:
-                if payload is None:
-                    logger.error("Payload is required for remote-eval POST request")
-                    return None
-                res = await self._fetch_and_decode_post_async(api_host, client_key, payload)
-            else:
-                res = await self._fetch_features_async(api_host, client_key, decryption_key)
+        if cached:
+            return cached
+
+        # Remote-eval keeps its existing path: the async client already coalesces concurrent POSTs
+        # via `_remote_eval_inflight`, and responses are per-user, so no shared coalescing lock here.
+        if remote_eval:
+            if payload is None:
+                logger.error("Payload is required for remote-eval POST request")
+                return None
+            res = await self._fetch_and_decode_post_async(api_host, client_key, payload)
+
             if res is not None:
                 self.cache.set(key, res, ttl)
                 logger.debug("Fetched features from API, stored in cache")
-                if not remote_eval:
-                    self._notify_feature_update_callbacks(res)
                 return res
-        return cached
-    
+            return None
+
+        # Per-key coalescing for the CDN path. The lock is held across the network `await`,
+        # so concurrent coroutines for the same key wait and then take its result,
+        # also when it failed, instead of each issuing a fetch.
+        # A forced refresh always fetches, so it would only queue here for nothing.
+        with self._fetch_order(key) as order:
+            if force_refresh:
+                number = order.start()
+                res = await self._fetch_features_async(api_host, client_key, decryption_key)
+                res = self._publish_fetched(order, number, key, res, ttl)
+            else:
+                async with self._async_key_lock(key) as (entry, seen):
+                    cached = self.cache.get(key)
+                    if cached:
+                        return cached
+                    if entry.has_outcome(seen, decryption_key):
+                        return entry.outcome()
+                    number = order.start()
+                    try:
+                        res = await self._fetch_features_async(api_host, client_key, decryption_key)
+                    except Exception as e:
+                        entry.finish(decryption_key, None, e)
+                        raise
+                    res = self._publish_fetched(order, number, key, res, ttl)
+                    entry.finish(decryption_key, res)
+
+            # Same reason as the sync path: callbacks are user code and must not
+            # run while this key's coalescing lock is held.
+            if res is None:
+                return None
+            order.notify(self._notify_feature_update_callbacks)
+            return order.latest
+
     @property
     def user_agent_suffix(self) -> Optional[str]:
         return getattr(self, "_user_agent_suffix", None)
@@ -834,15 +1147,16 @@ class FeatureRepository(object):
                     break  # Stop event was set
                 
                 logger.debug("Background refresh for Features - started")
-                res = self._fetch_features(api_host, client_key, decryption_key)
-                if res is not None:
-                    cache_key = api_host + "::" + client_key
-                    self.cache.set(cache_key, res, ttl)
-                    logger.debug("Background refresh completed")
-                    # Notify callbacks about fresh features
-                    self._notify_feature_update_callbacks(res)
-                else:
-                    logger.warning("Background refresh failed")
+                cache_key = api_host + "::" + client_key
+                with self._fetch_order(cache_key) as order:
+                    number = order.start()
+                    res = self._fetch_features(api_host, client_key, decryption_key)
+                    if self._publish_fetched(order, number, cache_key, res, ttl) is not None:
+                        logger.debug("Background refresh completed")
+                        # Notify callbacks about fresh features
+                        order.notify(self._notify_feature_update_callbacks)
+                    else:
+                        logger.warning("Background refresh failed")
             except Exception as e:
                 logger.warning(f"Background refresh error: {e}")
     
@@ -1193,11 +1507,14 @@ class GrowthBook(object):
             return None
         
         data = feature_repo.decrypt_response(decoded, self._decryption_key)
-        key = self._api_host + "::" + self._client_key
 
         if data is not None:
-            self._ingest_payload(data)
-            feature_repo.save_in_cache(key, data, self._cache_ttl)
+            # Save first: from then on, an older fetch can't publish its result.
+            # A cache that fails to save must not hold back the update.
+            try:
+                feature_repo._save_streamed_payload(self._api_host, self._client_key, data, self._cache_ttl)
+            finally:
+                self._ingest_payload(data)
 
     def _dispatch_sse_event(self, event_data: Dict[str, Any]) -> None:
         event_type = event_data.get('type')

@@ -154,8 +154,8 @@ class FeatureCache:
         with self._lock:
             return {
                 "features": dict(self._cache['features']),
-                "savedGroups": self._cache['savedGroups'],
-                "contextualBandits": self._cache['contextualBandits']
+                "savedGroups": dict(self._cache['savedGroups']),
+                "contextualBandits": dict(self._cache['contextualBandits'])
             }
 
 class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
@@ -439,8 +439,11 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                 if self._remote_eval:
                     self.flush_remote_eval_cache()
                     return
+                # force_refresh: a cached payload predates this signal, and
+                # returning it would silently drop the update.
                 response = await self.load_features_async(
-                    self._api_host, self._client_key, self._decryption_key, self._cache_ttl
+                    self._api_host, self._client_key, self._decryption_key, self._cache_ttl,
+                    force_refresh=True,
                 )
                 if response is not None:
                     await self._handle_feature_update(response)
@@ -468,7 +471,12 @@ class EnhancedFeatureRepository(FeatureRepository, metaclass=SingletonMeta):
                         return
                     logger.debug(f"🟢 Decrypted. Features keys: {list(data.get('features', {}).keys())}")
 
-                await self._handle_feature_update(data)
+                # Save first: from then on, an older fetch can't publish its
+                # result. A cache that fails to save must not hold back the update.
+                try:
+                    self._save_streamed_payload(self._api_host, self._client_key, data, self._cache_ttl)
+                finally:
+                    await self._handle_feature_update(data)
         except Exception:
             logger.exception("Error handling SSE event")
 
