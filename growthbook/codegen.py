@@ -66,6 +66,8 @@ def python_type_for(default_value: Any) -> str:
 _ENDPOINT_KEYS = frozenset(
     {
         "features",
+        "experiments",
+        "encryptedExperiments",
         "savedGroups",
         "contextualBandits",
         "encryptedFeatures",
