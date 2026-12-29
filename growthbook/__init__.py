@@ -2,6 +2,7 @@ from .common_types import (
     AbstractStickyBucketService,
     AsyncEventLogger,
     AsyncFeatureUsageCallback,
+    AsyncInterleaveExposureCallback,
     AsyncTrackingCallback,
     EventLogger,
     Experiment,
@@ -10,6 +11,11 @@ from .common_types import (
     FeatureRule,
     FeatureRefreshStrategy,
     FeatureUsageCallback,
+    InterleavedItem,
+    InterleaveExposure,
+    InterleaveExposureCallback,
+    InterleavingDefinition,
+    InterleavingVariation,
     JSONValue,
     Options,
     PayloadFilters,
@@ -35,6 +41,12 @@ from .common_types import (
     ContextualBanditAssignment,
     ContextualBanditContext,
     ContextualBanditDefinition,
+)
+
+from .interleave import (
+    EVENT_INTERLEAVE_EXPOSURE,
+    InterleaveRanker,
+    InterleaveResult,
 )
 
 from .growthbook_client import (
@@ -75,14 +87,24 @@ __all__ = [
     "ContextualBanditAssignment",
     "ContextualBanditContext",
     "ContextualBanditDefinition",
+    # Interleaving
+    "EVENT_INTERLEAVE_EXPOSURE",
+    "InterleavedItem",
+    "InterleaveExposure",
+    "InterleaveRanker",
+    "InterleaveResult",
+    "InterleavingDefinition",
+    "InterleavingVariation",
     # Typing helpers
     "JSONValue",
     "TrackingCallback",
     "FeatureUsageCallback",
     "EventLogger",
+    "InterleaveExposureCallback",
     "AsyncTrackingCallback",
     "AsyncFeatureUsageCallback",
     "AsyncEventLogger",
+    "AsyncInterleaveExposureCallback",
     # Feature loading / caching
     "FeatureRepository",
     "EnhancedFeatureRepository",

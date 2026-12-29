@@ -68,9 +68,11 @@ _ENDPOINT_KEYS = frozenset(
         "features",
         "savedGroups",
         "contextualBandits",
+        "interleavings",
         "encryptedFeatures",
         "encryptedSavedGroups",
         "encryptedContextualBandits",
+        "encryptedInterleavings",
         "dateUpdated",
         "status",
     }

@@ -74,9 +74,12 @@ KEYS_TO_DIFF = (
     "savedGroupReferencesV2.evalCondition",
     "savedGroupReferencesV2.feature",
     "savedGroupReferencesV2.run",
-    # Python-local extension today (reported as extras); once the JS SDK
-    # adopts the section, drift checking picks it up automatically.
+    # Not in the JS SDK's corpus today (reported as extras); once it adopts
+    # these sections, drift checking picks them up automatically. The
+    # interleaving ones are shared with the Go SDK.
     "trackingCalls",
+    "teamDraft",
+    "interleave",
 )
 
 

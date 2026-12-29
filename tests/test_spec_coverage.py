@@ -26,6 +26,8 @@ RUN_SECTIONS = {
     "trackingCalls": "test_growthbook.py::test_tracking_calls",
     "pruneCondition": "test_growthbook.py::test_prune_condition",
     "reducePayload": "test_growthbook.py::test_reduce_payload",
+    "teamDraft": "test_interleave.py::test_team_draft",
+    "interleave": "test_interleave.py::test_interleave_sync and test_interleave_async",
     "savedGroupReferencesV2.evalCondition": "test_saved_groups.py",
     "savedGroupReferencesV2.feature": "test_saved_groups.py",
     "savedGroupReferencesV2.run": "test_saved_groups.py",

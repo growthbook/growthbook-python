@@ -26679,6 +26679,282 @@
         "experiments": [],
         "savedGroups": {}
       }
+    ],
+    [
+      "drops an interleaving whose flag the project filter removed",
+      {
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ],
+              "metadata": {
+                "projects": [
+                  "p1"
+                ]
+              }
+            },
+            "$interleave:feed": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:feed",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ],
+              "metadata": {
+                "projects": [
+                  "p2"
+                ]
+              }
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            },
+            "feed": {
+              "trackingKey": "feed-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "attributes": {},
+        "include": {
+          "projects": [
+            "p1"
+          ]
+        }
+      },
+      {
+        "features": {
+          "$interleave:search": {
+            "defaultValue": "popular",
+            "rules": [
+              {
+                "id": "$interleave:search",
+                "force": {
+                  "interleave": true
+                },
+                "coverage": 1,
+                "hashAttribute": "id",
+                "seed": "search-seed",
+                "hashVersion": 2
+              }
+            ],
+            "metadata": {
+              "projects": [
+                "p1"
+              ]
+            }
+          }
+        },
+        "interleavings": {
+          "search": {
+            "trackingKey": "search-tk",
+            "hashAttribute": "id",
+            "seed": "search-seed",
+            "variations": [
+              {
+                "key": "popular",
+                "config": {
+                  "list": "popular"
+                }
+              },
+              {
+                "key": "buyers-pick",
+                "config": {
+                  "list": "buyers"
+                }
+              }
+            ]
+          }
+        },
+        "experiments": [],
+        "savedGroups": {}
+      }
+    ],
+    [
+      "keeps an interleaving whose flag survived",
+      {
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "attributes": {
+          "id": "u1"
+        }
+      },
+      {
+        "features": {
+          "$interleave:search": {
+            "defaultValue": "popular",
+            "rules": [
+              {
+                "id": "$interleave:search",
+                "force": {
+                  "interleave": true
+                },
+                "coverage": 1,
+                "hashAttribute": "id",
+                "seed": "search-seed",
+                "hashVersion": 2
+              }
+            ]
+          }
+        },
+        "interleavings": {
+          "search": {
+            "trackingKey": "search-tk",
+            "hashAttribute": "id",
+            "seed": "search-seed",
+            "variations": [
+              {
+                "key": "popular",
+                "config": {
+                  "list": "popular"
+                }
+              },
+              {
+                "key": "buyers-pick",
+                "config": {
+                  "list": "buyers"
+                }
+              }
+            ]
+          }
+        },
+        "experiments": [],
+        "savedGroups": {}
+      }
+    ],
+    [
+      "drops an interleaving that has no flag",
+      {
+        "payload": {
+          "features": {
+            "f": {
+              "defaultValue": 1
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "attributes": {}
+      },
+      {
+        "features": {
+          "f": {
+            "defaultValue": 1
+          }
+        },
+        "interleavings": {},
+        "experiments": [],
+        "savedGroups": {}
+      }
     ]
   ],
   "savedGroupReferencesRemote": {
@@ -27219,5 +27495,6486 @@
         }
       ]
     ]
-  }
+  },
+  "teamDraft": [
+    [
+      "places a shared top once as a non-competitive tie",
+      [
+        "x",
+        "a"
+      ],
+      [
+        "x",
+        "b"
+      ],
+      [
+        0
+      ],
+      null,
+      {
+        "items": [
+          "x",
+          "a",
+          "b"
+        ],
+        "meta": [
+          {
+            "itemId": "x",
+            "variation": "A",
+            "position": 0,
+            "competitive": false
+          },
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 1,
+            "competitive": true
+          },
+          {
+            "itemId": "b",
+            "variation": "B",
+            "position": 2,
+            "competitive": true
+          }
+        ]
+      }
+    ],
+    [
+      "picks in the given order and never repeats an item",
+      [
+        "a",
+        "b",
+        "c"
+      ],
+      [
+        "b",
+        "a",
+        "d"
+      ],
+      [
+        1
+      ],
+      null,
+      {
+        "items": [
+          "b",
+          "a",
+          "d",
+          "c"
+        ],
+        "meta": [
+          {
+            "itemId": "b",
+            "variation": "B",
+            "position": 0,
+            "competitive": true
+          },
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 1,
+            "competitive": true
+          },
+          {
+            "itemId": "d",
+            "variation": "B",
+            "position": 2,
+            "competitive": true
+          },
+          {
+            "itemId": "c",
+            "variation": "A",
+            "position": 3,
+            "competitive": true
+          }
+        ]
+      }
+    ],
+    [
+      "alternates the first picker by round",
+      [
+        "a",
+        "b",
+        "c",
+        "d"
+      ],
+      [
+        "e",
+        "f",
+        "g",
+        "h"
+      ],
+      [
+        0,
+        1
+      ],
+      null,
+      {
+        "items": [
+          "a",
+          "e",
+          "f",
+          "b",
+          "c",
+          "g",
+          "h",
+          "d"
+        ],
+        "meta": [
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 0,
+            "competitive": true
+          },
+          {
+            "itemId": "e",
+            "variation": "B",
+            "position": 1,
+            "competitive": true
+          },
+          {
+            "itemId": "f",
+            "variation": "B",
+            "position": 2,
+            "competitive": true
+          },
+          {
+            "itemId": "b",
+            "variation": "A",
+            "position": 3,
+            "competitive": true
+          },
+          {
+            "itemId": "c",
+            "variation": "A",
+            "position": 4,
+            "competitive": true
+          },
+          {
+            "itemId": "g",
+            "variation": "B",
+            "position": 5,
+            "competitive": true
+          },
+          {
+            "itemId": "h",
+            "variation": "B",
+            "position": 6,
+            "competitive": true
+          },
+          {
+            "itemId": "d",
+            "variation": "A",
+            "position": 7,
+            "competitive": true
+          }
+        ]
+      }
+    ],
+    [
+      "marks items left after one ranker runs out as non-competitive",
+      [
+        "a"
+      ],
+      [
+        "b",
+        "c",
+        "d"
+      ],
+      [
+        0
+      ],
+      null,
+      {
+        "items": [
+          "a",
+          "b",
+          "c",
+          "d"
+        ],
+        "meta": [
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 0,
+            "competitive": true
+          },
+          {
+            "itemId": "b",
+            "variation": "B",
+            "position": 1,
+            "competitive": true
+          },
+          {
+            "itemId": "c",
+            "variation": "B",
+            "position": 2,
+            "competitive": false
+          },
+          {
+            "itemId": "d",
+            "variation": "B",
+            "position": 3,
+            "competitive": false
+          }
+        ]
+      }
+    ],
+    [
+      "leftovers from the first list when the second is empty",
+      [
+        "a",
+        "b"
+      ],
+      [],
+      [
+        1
+      ],
+      null,
+      {
+        "items": [
+          "a",
+          "b"
+        ],
+        "meta": [
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 0,
+            "competitive": false
+          },
+          {
+            "itemId": "b",
+            "variation": "A",
+            "position": 1,
+            "competitive": false
+          }
+        ]
+      }
+    ],
+    [
+      "both lists empty",
+      [],
+      [],
+      [
+        0
+      ],
+      null,
+      {
+        "items": [],
+        "meta": []
+      }
+    ],
+    [
+      "identical lists are all ties",
+      [
+        "a",
+        "b",
+        "c"
+      ],
+      [
+        "a",
+        "b",
+        "c"
+      ],
+      [
+        0
+      ],
+      null,
+      {
+        "items": [
+          "a",
+          "b",
+          "c"
+        ],
+        "meta": [
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 0,
+            "competitive": false
+          },
+          {
+            "itemId": "b",
+            "variation": "A",
+            "position": 1,
+            "competitive": false
+          },
+          {
+            "itemId": "c",
+            "variation": "A",
+            "position": 2,
+            "competitive": false
+          }
+        ]
+      }
+    ],
+    [
+      "reversed lists",
+      [
+        "a",
+        "b",
+        "c"
+      ],
+      [
+        "c",
+        "b",
+        "a"
+      ],
+      [
+        0
+      ],
+      null,
+      {
+        "items": [
+          "a",
+          "c",
+          "b"
+        ],
+        "meta": [
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 0,
+            "competitive": true
+          },
+          {
+            "itemId": "c",
+            "variation": "B",
+            "position": 1,
+            "competitive": true
+          },
+          {
+            "itemId": "b",
+            "variation": "A",
+            "position": 2,
+            "competitive": false
+          }
+        ]
+      }
+    ],
+    [
+      "skips an item the other ranker already placed",
+      [
+        "a",
+        "b",
+        "c"
+      ],
+      [
+        "d",
+        "a",
+        "e"
+      ],
+      [
+        0
+      ],
+      null,
+      {
+        "items": [
+          "a",
+          "d",
+          "b",
+          "e",
+          "c"
+        ],
+        "meta": [
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 0,
+            "competitive": true
+          },
+          {
+            "itemId": "d",
+            "variation": "B",
+            "position": 1,
+            "competitive": true
+          },
+          {
+            "itemId": "b",
+            "variation": "A",
+            "position": 2,
+            "competitive": true
+          },
+          {
+            "itemId": "e",
+            "variation": "B",
+            "position": 3,
+            "competitive": true
+          },
+          {
+            "itemId": "c",
+            "variation": "A",
+            "position": 4,
+            "competitive": false
+          }
+        ]
+      }
+    ],
+    [
+      "skips a duplicate inside one list",
+      [
+        "a",
+        "a",
+        "b"
+      ],
+      [
+        "c",
+        "d",
+        "e"
+      ],
+      [
+        0
+      ],
+      null,
+      {
+        "items": [
+          "a",
+          "c",
+          "b",
+          "d",
+          "e"
+        ],
+        "meta": [
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 0,
+            "competitive": true
+          },
+          {
+            "itemId": "c",
+            "variation": "B",
+            "position": 1,
+            "competitive": true
+          },
+          {
+            "itemId": "b",
+            "variation": "A",
+            "position": 2,
+            "competitive": true
+          },
+          {
+            "itemId": "d",
+            "variation": "B",
+            "position": 3,
+            "competitive": true
+          },
+          {
+            "itemId": "e",
+            "variation": "B",
+            "position": 4,
+            "competitive": false
+          }
+        ]
+      }
+    ],
+    [
+      "fills a leftover maxItems slot non-competitively",
+      [
+        "a",
+        "b"
+      ],
+      [
+        "c",
+        "d"
+      ],
+      [
+        0
+      ],
+      3,
+      {
+        "items": [
+          "a",
+          "c",
+          "b"
+        ],
+        "meta": [
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 0,
+            "competitive": true
+          },
+          {
+            "itemId": "c",
+            "variation": "B",
+            "position": 1,
+            "competitive": true
+          },
+          {
+            "itemId": "b",
+            "variation": "A",
+            "position": 2,
+            "competitive": false
+          }
+        ]
+      }
+    ],
+    [
+      "returns exactly maxItems when a tie makes the parity odd",
+      [
+        "x",
+        "a1",
+        "a2",
+        "a3"
+      ],
+      [
+        "x",
+        "b1",
+        "b2",
+        "b3"
+      ],
+      [
+        0
+      ],
+      4,
+      {
+        "items": [
+          "x",
+          "a1",
+          "b1",
+          "a2"
+        ],
+        "meta": [
+          {
+            "itemId": "x",
+            "variation": "A",
+            "position": 0,
+            "competitive": false
+          },
+          {
+            "itemId": "a1",
+            "variation": "A",
+            "position": 1,
+            "competitive": true
+          },
+          {
+            "itemId": "b1",
+            "variation": "B",
+            "position": 2,
+            "competitive": true
+          },
+          {
+            "itemId": "a2",
+            "variation": "A",
+            "position": 3,
+            "competitive": false
+          }
+        ]
+      }
+    ],
+    [
+      "stops at maxItems when not even one more item fits",
+      [
+        "x",
+        "a"
+      ],
+      [
+        "x",
+        "b"
+      ],
+      [
+        0
+      ],
+      1,
+      {
+        "items": [
+          "x"
+        ],
+        "meta": [
+          {
+            "itemId": "x",
+            "variation": "A",
+            "position": 0,
+            "competitive": false
+          }
+        ]
+      }
+    ],
+    [
+      "maxItems larger than both lists",
+      [
+        "a",
+        "b"
+      ],
+      [
+        "c"
+      ],
+      [
+        1
+      ],
+      10,
+      {
+        "items": [
+          "c",
+          "a",
+          "b"
+        ],
+        "meta": [
+          {
+            "itemId": "c",
+            "variation": "B",
+            "position": 0,
+            "competitive": true
+          },
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 1,
+            "competitive": true
+          },
+          {
+            "itemId": "b",
+            "variation": "A",
+            "position": 2,
+            "competitive": false
+          }
+        ]
+      }
+    ],
+    [
+      "maxItems of two takes one round",
+      [
+        "a",
+        "b"
+      ],
+      [
+        "c",
+        "d"
+      ],
+      [
+        1
+      ],
+      2,
+      {
+        "items": [
+          "c",
+          "a"
+        ],
+        "meta": [
+          {
+            "itemId": "c",
+            "variation": "B",
+            "position": 0,
+            "competitive": true
+          },
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 1,
+            "competitive": true
+          }
+        ]
+      }
+    ],
+    [
+      "maxItems caps leftovers",
+      [
+        "a"
+      ],
+      [
+        "b",
+        "c",
+        "d",
+        "e"
+      ],
+      [
+        0
+      ],
+      3,
+      {
+        "items": [
+          "a",
+          "b",
+          "c"
+        ],
+        "meta": [
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 0,
+            "competitive": true
+          },
+          {
+            "itemId": "b",
+            "variation": "B",
+            "position": 1,
+            "competitive": true
+          },
+          {
+            "itemId": "c",
+            "variation": "B",
+            "position": 2,
+            "competitive": false
+          }
+        ]
+      }
+    ],
+    [
+      "numeric items",
+      [
+        1,
+        2,
+        3
+      ],
+      [
+        3,
+        4,
+        1
+      ],
+      [
+        0
+      ],
+      null,
+      {
+        "items": [
+          1,
+          3,
+          2,
+          4
+        ],
+        "meta": [
+          {
+            "itemId": "1",
+            "variation": "A",
+            "position": 0,
+            "competitive": true
+          },
+          {
+            "itemId": "3",
+            "variation": "B",
+            "position": 1,
+            "competitive": true
+          },
+          {
+            "itemId": "2",
+            "variation": "A",
+            "position": 2,
+            "competitive": true
+          },
+          {
+            "itemId": "4",
+            "variation": "B",
+            "position": 3,
+            "competitive": true
+          }
+        ]
+      }
+    ],
+    [
+      "object items use their id",
+      [
+        {
+          "id": "a",
+          "n": 1
+        },
+        {
+          "id": "b"
+        }
+      ],
+      [
+        {
+          "id": "b",
+          "n": 2
+        },
+        {
+          "id": "c"
+        }
+      ],
+      [
+        1
+      ],
+      null,
+      {
+        "items": [
+          {
+            "id": "b",
+            "n": 2
+          },
+          {
+            "id": "a",
+            "n": 1
+          },
+          {
+            "id": "c"
+          }
+        ],
+        "meta": [
+          {
+            "itemId": "b",
+            "variation": "B",
+            "position": 0,
+            "competitive": true
+          },
+          {
+            "itemId": "a",
+            "variation": "A",
+            "position": 1,
+            "competitive": true
+          },
+          {
+            "itemId": "c",
+            "variation": "B",
+            "position": 2,
+            "competitive": false
+          }
+        ]
+      }
+    ],
+    [
+      "a number and a string with the same id are one item",
+      [
+        1,
+        "2"
+      ],
+      [
+        "1",
+        2
+      ],
+      [
+        0
+      ],
+      null,
+      {
+        "items": [
+          1,
+          "2"
+        ],
+        "meta": [
+          {
+            "itemId": "1",
+            "variation": "A",
+            "position": 0,
+            "competitive": false
+          },
+          {
+            "itemId": "2",
+            "variation": "A",
+            "position": 1,
+            "competitive": false
+          }
+        ]
+      }
+    ]
+  ],
+  "interleave": [
+    [
+      "drafts both lists, rankingId r1",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "d",
+          "y",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "drafts both lists, rankingId r2",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r2",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "y",
+          "d",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r2"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r2",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "buyers-pick",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "popular",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "drafts both lists, rankingId r3",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r3",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "x",
+          "b",
+          "c",
+          "y",
+          "d",
+          "z",
+          "e"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r3"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r3",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "popular",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "drafts both lists, rankingId r4",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r4",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "y",
+          "d",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r4"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r4",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "popular",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "drafts both lists, rankingId r5",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r5",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "d",
+          "y",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r5"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r5",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "buyers-pick",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "drafts both lists, rankingId r6",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r6",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "y",
+          "d",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r6"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r6",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "buyers-pick",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "seeds only on rankingId, not the user",
+      {
+        "attributes": {
+          "id": "u2"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "d",
+          "y",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "u2",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "a different seed changes the draft",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "other-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r2",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "x",
+          "b",
+          "c",
+          "d",
+          "y",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r2"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r2",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "buyers-pick",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "uneven lists",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "x"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "x",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 2,
+              "competitive": false
+            },
+            {
+              "itemId": "c",
+              "variation": "popular",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 4,
+              "competitive": false
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 5,
+              "competitive": false
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "both lists empty still interleaves",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [],
+          "buyers": []
+        }
+      },
+      {
+        "result": [],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": []
+        }
+      }
+    ],
+    [
+      "identical lists",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b"
+          ],
+          "buyers": [
+            "a",
+            "b"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": false
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "maxItems caps the draft",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        },
+        "maxItems": 3
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "maxItems of one",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r3",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        },
+        "maxItems": 1
+      },
+      {
+        "result": [
+          "a"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r3"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r3",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "object items",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            {
+              "id": "a",
+              "t": "A"
+            },
+            {
+              "id": "b"
+            }
+          ],
+          "buyers": [
+            {
+              "id": "c"
+            },
+            {
+              "id": "a"
+            }
+          ]
+        }
+      },
+      {
+        "result": [
+          {
+            "id": "a",
+            "t": "A"
+          },
+          {
+            "id": "c"
+          },
+          {
+            "id": "b"
+          }
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 2,
+              "competitive": false
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "numeric items",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            1,
+            2,
+            3
+          ],
+          "buyers": [
+            2,
+            9,
+            1
+          ]
+        }
+      },
+      {
+        "result": [
+          1,
+          2,
+          3,
+          9
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "1",
+              "variation": "popular",
+              "position": 0,
+              "competitive": true
+            },
+            {
+              "itemId": "2",
+              "variation": "buyers-pick",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "3",
+              "variation": "popular",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "9",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "numeric hash attribute value",
+      {
+        "attributes": {
+          "id": 123
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "d",
+          "y",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "123",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "hashes on the definition's attribute",
+      {
+        "attributes": {
+          "company": "acme"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "company",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "company",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "d",
+          "y",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "company",
+          "hashValue": "acme",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "rule without coverage",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "d",
+          "y",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "targeting condition passes",
+      {
+        "attributes": {
+          "id": "u1",
+          "country": "US"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2,
+                  "condition": {
+                    "country": "US"
+                  }
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "d",
+          "y",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "targeting condition misses",
+      {
+        "attributes": {
+          "id": "u1",
+          "country": "CA"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2,
+                  "condition": {
+                    "country": "US"
+                  }
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "zero coverage",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 0,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "prerequisite fails",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2,
+                  "parentConditions": [
+                    {
+                      "id": "parent",
+                      "condition": {
+                        "value": true
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            "parent": {
+              "defaultValue": false
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "prerequisite passes",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2,
+                  "parentConditions": [
+                    {
+                      "id": "parent",
+                      "condition": {
+                        "value": true
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            "parent": {
+              "defaultValue": true
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "d",
+          "y",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "maxItems caps a non-interleaved list",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 0,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        },
+        "maxItems": 2
+      },
+      {
+        "result": [
+          "a",
+          "b"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "flag resolves to the second ranker's key",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "buyers-pick"
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "x",
+          "c",
+          "y",
+          "z"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "buyers-pick"
+      }
+    ],
+    [
+      "flag resolves to an unknown string",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "nope"
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "f1",
+          "f2",
+          "f3"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null
+      }
+    ],
+    [
+      "flag resolves to a non-interleave object",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": {
+                "interleave": false
+              }
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "flag resolves to a number",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": 1
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "flag missing from the payload",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {},
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "missing hash attribute with coverage",
+      {
+        "attributes": {},
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "missing hash attribute without coverage",
+      {
+        "attributes": {},
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "empty hash attribute without coverage",
+      {
+        "attributes": {
+          "id": ""
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "zero hash attribute without coverage",
+      {
+        "attributes": {
+          "id": 0
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "true hash attribute without coverage",
+      {
+        "attributes": {
+          "id": true
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "d",
+          "y",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "true",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "true hash attribute with coverage",
+      {
+        "attributes": {
+          "id": true
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "false hash attribute without coverage",
+      {
+        "attributes": {
+          "id": false
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "null hash attribute without coverage",
+      {
+        "attributes": {
+          "id": null
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "fractional hash attribute",
+      {
+        "attributes": {
+          "id": 1.5
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "d",
+          "y",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "1.5",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "call disabled",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        },
+        "enabled": false
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "call disabled without a definition",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {}
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        },
+        "enabled": false
+      },
+      {
+        "result": [
+          "f1",
+          "f2",
+          "f3"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null
+      }
+    ],
+    [
+      "call enabled explicitly",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        },
+        "enabled": true
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "x",
+          "c",
+          "d",
+          "y",
+          "e",
+          "z"
+        ],
+        "inExperiment": true,
+        "trackingProps": {
+          "experiment_id": "search-tk",
+          "ranking_id": "r1"
+        },
+        "exposure": {
+          "experimentId": "search-tk",
+          "rankingId": "r1",
+          "hashAttribute": "id",
+          "hashValue": "u1",
+          "items": [
+            {
+              "itemId": "a",
+              "variation": "popular",
+              "position": 0,
+              "competitive": false
+            },
+            {
+              "itemId": "b",
+              "variation": "popular",
+              "position": 1,
+              "competitive": true
+            },
+            {
+              "itemId": "x",
+              "variation": "buyers-pick",
+              "position": 2,
+              "competitive": true
+            },
+            {
+              "itemId": "c",
+              "variation": "buyers-pick",
+              "position": 3,
+              "competitive": false
+            },
+            {
+              "itemId": "d",
+              "variation": "popular",
+              "position": 4,
+              "competitive": true
+            },
+            {
+              "itemId": "y",
+              "variation": "buyers-pick",
+              "position": 5,
+              "competitive": true
+            },
+            {
+              "itemId": "e",
+              "variation": "popular",
+              "position": 6,
+              "competitive": true
+            },
+            {
+              "itemId": "z",
+              "variation": "buyers-pick",
+              "position": 7,
+              "competitive": true
+            }
+          ]
+        }
+      }
+    ],
+    [
+      "sdk disabled",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "enabled": false,
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "qaMode",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "qaMode": true,
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "no interleaving in the payload",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {}
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "f1",
+          "f2",
+          "f3"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null
+      }
+    ],
+    [
+      "unknown key",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "other",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "f1",
+          "f2",
+          "f3"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null
+      }
+    ],
+    [
+      "one ranker",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "f1",
+          "f2",
+          "f3"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null
+      }
+    ],
+    [
+      "three rankers",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                },
+                {
+                  "key": "third",
+                  "config": {
+                    "list": "fallback"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ],
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ],
+          "fallback": [
+            "f1",
+            "f2",
+            "f3"
+          ]
+        }
+      },
+      {
+        "result": [
+          "f1",
+          "f2",
+          "f3"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null
+      }
+    ],
+    [
+      "second ranker fails",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          "b",
+          "c",
+          "d",
+          "e"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "second ranker fails with maxItems",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            "b",
+            "c",
+            "d",
+            "e"
+          ]
+        },
+        "maxItems": 2
+      },
+      {
+        "result": [
+          "a",
+          "b"
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "first ranker fails",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "buyers": [
+            "a",
+            "x",
+            "c",
+            "y",
+            "z"
+          ]
+        }
+      },
+      {
+        "error": true
+      }
+    ],
+    [
+      "fallback list fails",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {}
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {}
+      },
+      {
+        "error": true
+      }
+    ],
+    [
+      "an item without an id in the first list",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            {
+              "id": "a"
+            },
+            {
+              "name": "no id"
+            }
+          ],
+          "buyers": [
+            {
+              "id": "x"
+            }
+          ]
+        }
+      },
+      {
+        "result": [
+          {
+            "id": "a"
+          },
+          {
+            "name": "no id"
+          }
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "an item without an id in the second list",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            {
+              "id": "a"
+            }
+          ],
+          "buyers": [
+            {
+              "id": "x"
+            },
+            {
+              "id": null
+            }
+          ]
+        }
+      },
+      {
+        "result": [
+          {
+            "id": "a"
+          }
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ],
+    [
+      "an empty string item",
+      {
+        "attributes": {
+          "id": "u1"
+        },
+        "payload": {
+          "features": {
+            "$interleave:search": {
+              "defaultValue": "popular",
+              "rules": [
+                {
+                  "id": "$interleave:search",
+                  "force": {
+                    "interleave": true
+                  },
+                  "coverage": 1,
+                  "hashAttribute": "id",
+                  "seed": "search-seed",
+                  "hashVersion": 2
+                }
+              ]
+            }
+          },
+          "interleavings": {
+            "search": {
+              "trackingKey": "search-tk",
+              "hashAttribute": "id",
+              "seed": "search-seed",
+              "variations": [
+                {
+                  "key": "popular",
+                  "config": {
+                    "list": "popular"
+                  }
+                },
+                {
+                  "key": "buyers-pick",
+                  "config": {
+                    "list": "buyers"
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      {
+        "key": "search",
+        "rankingId": "r1",
+        "fallbackConfig": {
+          "list": "fallback"
+        },
+        "lists": {
+          "popular": [
+            "a",
+            ""
+          ],
+          "buyers": [
+            "x"
+          ]
+        }
+      },
+      {
+        "result": [
+          "a",
+          ""
+        ],
+        "inExperiment": false,
+        "trackingProps": {},
+        "exposure": null,
+        "variation": "popular"
+      }
+    ]
+  ]
 }

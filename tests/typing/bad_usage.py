@@ -4,7 +4,7 @@ produce a checker error, and untagged lines must stay clean.
 Checked by tests/test_typing.py (and the pyright CI step). If a tagged line
 stops erroring, a type-safety guarantee regressed.
 """
-from typing import Any, Dict
+from typing import Any, Dict, List
 
 from growthbook import Experiment, FeatureRule, GrowthBook, Result, UserContext
 
@@ -71,3 +71,12 @@ gb.set_attributes(["not", "a", "dict"])  # expect-error
 
 # Internal/third-party names no longer leak from the package root.
 from growthbook import PoolManager  # expect-error
+
+
+# The sync client can't await a ranker or an exposure callback.
+async def async_ranker(config: Dict[str, Any]) -> List[str]: return []
+async def async_exposure(exposure: Any, user_context: UserContext) -> None: ...
+
+
+gb.interleave("search", async_ranker, {})  # expect-error
+GrowthBook(on_interleave_exposure=async_exposure)  # expect-error
