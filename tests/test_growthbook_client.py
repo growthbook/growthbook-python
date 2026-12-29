@@ -20,7 +20,7 @@ import json
 import threading
 from typing import Any, Dict, List, Optional
 
-from growthbook.common_types import Experiment, Feature, FeatureRule, Options
+from growthbook.common_types import Experiment, Feature, FeatureRule, Options, TrackingBuffer
 from growthbook.growthbook_client import (
     GrowthBookClient,
     UserContext,
@@ -1921,3 +1921,431 @@ async def test_user_without_an_entry_for_a_group_is_not_in_it(user_groups, exper
         assert result.inExperiment is expected
     finally:
         await client.close()
+
+
+# --- User-scoped instances --------------------------------------------------
+
+SCOPED_FEATURES = {
+    "pro-only": {
+        "defaultValue": False,
+        "rules": [{"condition": {"plan": "pro"}, "force": True}],
+    },
+    "exp-feature": {
+        "defaultValue": "default",
+        "rules": [
+            {
+                "key": "scoped-exp",
+                "variations": ["control", "treatment"],
+                "weights": [0.5, 0.5],
+                "meta": [{"key": "0"}, {"key": "1"}],
+            }
+        ],
+    },
+}
+
+
+@pytest_asyncio.fixture
+async def scoped_client(mock_options):
+    """An initialized client backed by SCOPED_FEATURES, no network."""
+    payload = {"features": SCOPED_FEATURES, "savedGroups": {}}
+    with patch('growthbook.FeatureRepository.load_features_async',
+               new_callable=AsyncMock, return_value=payload), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.start_feature_refresh',
+               new_callable=AsyncMock), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.stop_refresh',
+               new_callable=AsyncMock):
+        client = GrowthBookClient(mock_options)
+        await client.initialize()
+        try:
+            yield client
+        finally:
+            await client.close()
+
+
+@pytest.mark.asyncio
+async def test_scoped_instance_evaluates_without_context(scoped_client):
+    """Every evaluation method mirrors the client's, minus the ctx argument."""
+    ctx = UserContext(attributes={"id": "1", "plan": "pro"})
+    scoped = scoped_client.create_scoped_instance(ctx)
+
+    assert await scoped.is_on("pro-only") is True
+    assert await scoped.is_off("pro-only") is False
+    assert await scoped.get_feature_value("pro-only", "fallback") is True
+    assert (await scoped.eval_feature("pro-only")).source == "force"
+
+    result = await scoped.run(Experiment(key="direct", variations=["a", "b"]))
+    assert result.value in ("a", "b")
+
+    # Same answers as going through the client with an explicit context.
+    assert await scoped.is_on("pro-only") == await scoped_client.is_on("pro-only", ctx)
+
+
+@pytest.mark.asyncio
+async def test_scoped_instances_are_independent(scoped_client):
+    """Two handles off one client must not see each other's state."""
+    a = scoped_client.create_scoped_instance(UserContext(attributes={"id": "1", "plan": "pro"}))
+    b = scoped_client.create_scoped_instance(UserContext(attributes={"id": "2", "plan": "free"}))
+
+    assert await a.is_on("pro-only") is True
+    assert await b.is_on("pro-only") is False
+
+    b.update_attributes({"plan": "pro"})
+    assert await b.is_on("pro-only") is True
+    # a's context untouched
+    assert a.get_attributes() == {"id": "1", "plan": "pro"}
+
+
+@pytest.mark.asyncio
+async def test_scoped_instance_state_setters(scoped_client):
+    scoped = scoped_client.create_scoped_instance()
+    assert scoped.get_attributes() == {}
+
+    scoped.set_attributes({"id": "1", "plan": "free"})
+    assert await scoped.is_on("pro-only") is False
+
+    # update_attributes merges; None is a no-op
+    scoped.update_attributes({"plan": "pro"})
+    scoped.update_attributes(None)
+    assert scoped.get_attributes() == {"id": "1", "plan": "pro"}
+    assert await scoped.is_on("pro-only") is True
+
+    # set_attributes replaces wholesale
+    scoped.set_attributes({"id": "1"})
+    assert scoped.get_attributes() == {"id": "1"}
+
+    scoped.set_url("https://example.com/pricing")
+    assert scoped.user_context.url == "https://example.com/pricing"
+
+    scoped.set_forced_variations({"scoped-exp": 1})
+    result = await scoped.eval_feature("exp-feature")
+    assert result.value == "treatment"
+
+    scoped.set_forced_features({"pro-only": True})
+    assert scoped.user_context.forced_features == {"pro-only": True}
+
+
+@pytest.mark.asyncio
+async def test_scoped_instance_binds_context_by_reference(scoped_client):
+    ctx = UserContext(attributes={"id": "1", "plan": "free"})
+    scoped = scoped_client.create_scoped_instance(ctx)
+
+    # Caller mutates its own context object -> the handle sees it.
+    ctx.attributes = {"id": "1", "plan": "pro"}
+    assert await scoped.is_on("pro-only") is True
+
+    # ...and the handle's setters write back to the caller's object.
+    scoped.set_url("https://example.com")
+    assert ctx.url == "https://example.com"
+    assert scoped.user_context is ctx
+
+
+@pytest.mark.asyncio
+async def test_per_user_tracking_callback_is_called_after_client_level(mock_options):
+    """Both callbacks are called; users without one only use the client's."""
+    client_level = []
+
+    # Tracking callbacks are invoked by keyword, so the parameter names are
+    # part of the contract (same as Options.on_experiment_viewed).
+    def client_tracker(*, experiment, result, user_context):
+        client_level.append((user_context.attributes["id"], experiment.key))
+
+    mock_options.on_experiment_viewed = client_tracker
+
+    payload = {"features": SCOPED_FEATURES, "savedGroups": {}}
+    with patch('growthbook.FeatureRepository.load_features_async',
+               new_callable=AsyncMock, return_value=payload), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.start_feature_refresh',
+               new_callable=AsyncMock), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.stop_refresh',
+               new_callable=AsyncMock):
+        client = GrowthBookClient(mock_options)
+        await client.initialize()
+        try:
+            per_user = []
+
+            def user_tracker(*, experiment, result, user_context):
+                per_user.append((user_context.attributes["id"], experiment.key))
+
+            scoped = client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+            scoped.set_tracking_callback(user_tracker)
+            await scoped.eval_feature("exp-feature")
+
+            assert per_user == [("1", "scoped-exp")]
+            assert client_level == [("1", "scoped-exp")]
+
+            # A second user with no per-user callback uses the client-level one.
+            other = client.create_scoped_instance(UserContext(attributes={"id": "2"}))
+            await other.eval_feature("exp-feature")
+            assert client_level == [("1", "scoped-exp"), ("2", "scoped-exp")]
+            assert per_user == [("1", "scoped-exp")]
+
+            # Clearing it leaves only the client-level one.
+            scoped.set_tracking_callback(None)
+            scoped.set_attributes({"id": "3"})
+            await scoped.eval_feature("exp-feature")
+            assert [uid for uid, _ in client_level] == ["1", "2", "3"]
+            assert per_user == [("1", "scoped-exp")]
+        finally:
+            await client.close()
+
+
+@pytest.mark.asyncio
+async def test_per_user_tracking_callback_without_client_level_callback(scoped_client):
+    """The per-user callback is a tracking consumer in its own right.
+
+    Evaluation contexts only wire tracking_cb when a consumer exists (core
+    then skips rule.tracks hydration). A client with no
+    Options.on_experiment_viewed must still wire it once a scoped handle
+    carries its own callback, or the exposure is silently dropped."""
+    assert scoped_client.options.on_experiment_viewed is None
+
+    seen = []
+
+    def user_tracker(*, experiment, result, user_context):
+        seen.append((user_context.attributes["id"], experiment.key))
+
+    scoped = scoped_client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+    scoped.set_tracking_callback(user_tracker)
+    await scoped.eval_feature("exp-feature")
+
+    assert seen == [("1", "scoped-exp")]
+
+
+@pytest.mark.asyncio
+async def test_tracking_with_context_predating_per_user_callbacks(mock_options):
+    """A custom context without tracking_callback / feature_usage_callback
+    (one modeled on an older UserContext) must still evaluate and fall back
+    to the client-level callbacks instead of raising AttributeError."""
+    import dataclasses
+
+    old_fields = [
+        (f.name, f.type, f)
+        for f in dataclasses.fields(UserContext)
+        if f.name not in ("tracking_callback", "feature_usage_callback")
+    ]
+    LegacyContext = dataclasses.make_dataclass("LegacyContext", old_fields)
+
+    tracked = []
+    used = []
+
+    def client_tracker(*, experiment, result, user_context):
+        tracked.append(experiment.key)
+
+    def client_usage(key, result, user_context):
+        used.append(key)
+
+    mock_options.on_experiment_viewed = client_tracker
+    mock_options.on_feature_usage = client_usage
+
+    payload = {"features": SCOPED_FEATURES, "savedGroups": {}}
+    with patch('growthbook.FeatureRepository.load_features_async',
+               new_callable=AsyncMock, return_value=payload), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.start_feature_refresh',
+               new_callable=AsyncMock), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.stop_refresh',
+               new_callable=AsyncMock):
+        client = GrowthBookClient(mock_options)
+        await client.initialize()
+        try:
+            ctx = LegacyContext(attributes={"id": "1"})
+            assert not hasattr(ctx, "tracking_callback")
+            result = await client.eval_feature("exp-feature", ctx)
+            assert result.value in ("control", "treatment")
+            assert tracked == ["scoped-exp"]
+            assert used == ["exp-feature"]
+        finally:
+            await client.close()
+
+
+def test_user_context_positional_remote_group_ids_unchanged():
+    """remote_group_ids shipped in 4.1.0 as the ninth field; the per-user
+    callback fields are appended after it so positional callers keep working."""
+    ctx = UserContext("", {}, {}, {}, {}, {}, {}, False, ["group-a"])
+    assert ctx.remote_group_ids == ["group-a"]
+    assert ctx.tracking_callback is None
+    assert ctx.feature_usage_callback is None
+
+
+@pytest.mark.asyncio
+async def test_per_user_async_tracking_callback(scoped_client):
+    """A per-user callback may be async, like the client-level one."""
+    seen = []
+
+    async def user_tracker(*, experiment, result, user_context):
+        seen.append((user_context.attributes["id"], experiment.key))
+
+    scoped = scoped_client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+    scoped.set_tracking_callback(user_tracker)
+    await scoped.eval_feature("exp-feature")
+
+    # Scheduled fire-and-forget; close() drains the pending callback tasks.
+    await asyncio.sleep(0)
+    assert seen == [("1", "scoped-exp")]
+
+
+@pytest.mark.asyncio
+async def test_scoped_eval_records_into_tracking_buffer(scoped_client):
+    """The deferred-tracking buffer stays a per-call argument on the handle."""
+    buffer = TrackingBuffer()
+    scoped = scoped_client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+
+    await scoped.eval_feature("exp-feature", tracking_buffer=buffer)
+
+    calls = buffer.get_calls()
+    assert len(calls) == 1
+    assert calls[0]["experiment"]["key"] == "scoped-exp"
+
+
+@pytest.mark.asyncio
+async def test_scoped_log_event_passes_bound_context(scoped_client):
+    seen = []
+    scoped_client.set_event_logger(lambda name, props, ctx: seen.append((name, props, ctx)))
+
+    scoped = scoped_client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+    await scoped.log_event("button_clicked", {"label": "buy"})
+
+    assert len(seen) == 1
+    name, props, ctx = seen[0]
+    assert (name, props) == ("button_clicked", {"label": "buy"})
+    assert ctx is scoped.user_context
+
+
+@pytest.mark.asyncio
+async def test_scoped_preload_remote_eval_is_noop_without_remote_eval(scoped_client):
+    # Guards the delegation path: no remote_eval configured -> returns quietly.
+    scoped = scoped_client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+    assert await scoped.preload_remote_eval() is None
+
+
+@pytest.mark.asyncio
+async def test_per_user_feature_usage_callback_is_called_with_client_level(mock_options):
+    """Both callbacks are called; users without one only use the client's."""
+    client_level = []
+    mock_options.on_feature_usage = lambda key, result, ctx: client_level.append(
+        (ctx.attributes["id"], key)
+    )
+
+    payload = {"features": {"flag": {"defaultValue": 1}}, "savedGroups": {}}
+    with patch('growthbook.FeatureRepository.load_features_async',
+               new_callable=AsyncMock, return_value=payload), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.start_feature_refresh',
+               new_callable=AsyncMock), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.stop_refresh',
+               new_callable=AsyncMock):
+
+        client = GrowthBookClient(mock_options)
+        await client.initialize()
+        try:
+            per_user = []
+            scoped = client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+            scoped.set_feature_usage_callback(
+                lambda key, result, ctx: per_user.append((ctx.attributes["id"], key))
+            )
+            await scoped.get_feature_value("flag", 0)
+
+            assert per_user == [("1", "flag")]
+            assert client_level == [("1", "flag")]
+
+            # A user without one only uses the client-level callback.
+            other = client.create_scoped_instance(UserContext(attributes={"id": "2"}))
+            await other.get_feature_value("flag", 0)
+            assert client_level == [("1", "flag"), ("2", "flag")]
+
+            # Clearing it leaves only the client-level one.
+            scoped.set_feature_usage_callback(None)
+            await scoped.get_feature_value("flag", 0)
+            assert [uid for uid, _ in client_level] == ["1", "2", "1"]
+            assert per_user == [("1", "flag")]
+        finally:
+            await client.close()
+
+
+@pytest.mark.asyncio
+async def test_per_user_feature_usage_callback_without_client_level():
+    """The per-user callback must fire even when no client-level one is
+    configured — evaluation gates the callback wiring on having a consumer."""
+    payload = {"features": {"flag": {"defaultValue": 1}}, "savedGroups": {}}
+    options = Options(api_host="https://test.growthbook.io", client_key="k-no-global")
+
+    with patch('growthbook.FeatureRepository.load_features_async',
+               new_callable=AsyncMock, return_value=payload), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.start_feature_refresh',
+               new_callable=AsyncMock), \
+         patch('growthbook.growthbook_client.EnhancedFeatureRepository.stop_refresh',
+               new_callable=AsyncMock):
+
+        client = GrowthBookClient(options)
+        await client.initialize()
+        try:
+            seen = []
+            scoped = client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+            scoped.set_feature_usage_callback(lambda key, result, ctx: seen.append(key))
+            await scoped.get_feature_value("flag", 0)
+            assert seen == ["flag"]
+        finally:
+            await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["client", "user"])
+@pytest.mark.parametrize("is_async", [False, True])
+async def test_failing_tracking_callback_does_not_affect_the_other(scoped_client, failing, is_async):
+    """Only the callback that failed gets the exposure again."""
+    calls = {"client": 0, "user": 0}
+
+    def make_callback(name):
+        def record(*, experiment, result, user_context):
+            calls[name] += 1
+            if name == failing and calls[name] == 1:
+                raise RuntimeError("sink is down")
+
+        async def record_async(**kwargs):
+            record(**kwargs)
+
+        return record_async if is_async else record
+
+    scoped_client.options.on_experiment_viewed = make_callback("client")
+    scoped = scoped_client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+    scoped.set_tracking_callback(make_callback("user"))
+
+    for _ in range(3):
+        await scoped.eval_feature("exp-feature")
+        await asyncio.sleep(0.01)  # let async callbacks finish
+
+    assert calls == {"client": 1, "user": 1, failing: 2}
+
+
+@pytest.mark.asyncio
+async def test_failing_feature_usage_callback_does_not_affect_the_other(scoped_client):
+    seen = []
+
+    def failing_callback(key, result, user_context):
+        raise RuntimeError("sink is down")
+
+    scoped_client.options.on_feature_usage = failing_callback
+    scoped = scoped_client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+    scoped.set_feature_usage_callback(lambda key, result, user_context: seen.append(key))
+    await scoped.is_on("pro-only")
+
+    assert seen == ["pro-only"]
+
+
+@pytest.mark.asyncio
+async def test_tracking_plugin_records_users_with_their_own_callback(scoped_client):
+    """The plugin installs itself as the client-level callback."""
+    from growthbook.plugins import GrowthBookTrackingPlugin
+
+    plugin = GrowthBookTrackingPlugin(ingestor_host="https://localhost.example")
+    seen = []
+    with patch.object(plugin, "_track_experiment_viewed") as record:
+        plugin.initialize(scoped_client)
+        try:
+            scoped = scoped_client.create_scoped_instance(UserContext(attributes={"id": "1"}))
+            scoped.set_tracking_callback(lambda **kwargs: seen.append(kwargs["experiment"].key))
+            await scoped.run(Experiment(key="direct", variations=["a", "b"]))
+        finally:
+            with patch.object(plugin, "_send_events"):
+                plugin.cleanup()
+
+    record.assert_called_once()
+    assert seen == ["direct"]
