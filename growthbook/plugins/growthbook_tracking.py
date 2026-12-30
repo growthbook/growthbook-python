@@ -178,10 +178,11 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
     # ------------------------------------------------------------------
 
     def _setup_experiment_tracking(self, gb_instance: Any) -> None:
-        def tracking_wrapper(experiment: Any, result: Any, user_context: Any = None) -> None:
+        def tracking_wrapper(experiment: Any, result: Any, user_context: Any = None) -> Any:
             self._track_experiment_viewed(experiment, result, user_context)
             if self.additional_callback:
-                self._safe_execute(self.additional_callback, experiment, result, user_context)
+                return self._safe_execute(self.additional_callback, experiment, result, user_context)
+            return None
 
         if hasattr(gb_instance, "_trackingCallback"):
             original = gb_instance._trackingCallback
@@ -200,11 +201,15 @@ class GrowthBookTrackingPlugin(GrowthBookPlugin):
         ):
             original = gb_instance.options.on_experiment_viewed
 
-            def async_wrapper(experiment: Any, result: Any, user_context: Any) -> None:
-                tracking_wrapper(experiment, result, user_context)
+            def async_wrapper(experiment: Any, result: Any, user_context: Any) -> Any:
+                # Either callback may be a coroutine function. Its coroutine only
+                # runs if it is handed to the client, which schedules it.
+                additional = tracking_wrapper(experiment, result, user_context)
+                gb_instance._run_user_callback(lambda: additional, (), "additional tracking")
                 if original:
                     # Same keyword contract as legacy_wrapper above.
-                    self._safe_execute(original, experiment=experiment, result=result, user_context=user_context)
+                    return self._safe_execute(original, experiment=experiment, result=result, user_context=user_context)
+                return None
 
             gb_instance.options.on_experiment_viewed = async_wrapper
 
