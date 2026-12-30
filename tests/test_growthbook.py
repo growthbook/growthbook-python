@@ -39,6 +39,7 @@ from time import perf_counter, time
 import asyncio
 import pytest
 from unittest.mock import MagicMock,AsyncMock,patch
+from aiohttp import web
 from growthbook.growthbook import SSEClient
 
 logger.setLevel("DEBUG")
@@ -2628,13 +2629,13 @@ def make_sse_client(**kwargs):
     return SSEClient(**{**defaults,**kwargs})
 
 def make_fake_response(lines: list[str]):
-    """Converts a list of strings into an async byte iterator, like aiohttp does."""
+    """Streams a list of strings as byte chunks, like aiohttp does."""
     async def content_iter():
         for line in lines:
             yield line.encode("utf-8")
 
     response=MagicMock()
-    response.content=content_iter()
+    response.content.iter_any=content_iter
     return response
 
 @pytest.mark.asyncio
@@ -2653,6 +2654,47 @@ async def test_process_response_fires_on_event():
     await client._process_response(response)
 
     on_event.assert_called_once_with({"type":"features","data":'{"features":{}}'})
+
+@pytest.mark.asyncio
+async def test_streams_payload_larger_than_read_buffer():
+    """A `features` event longer than aiohttp's line limit doesn't stop the stream."""
+    big=json.dumps({"features":{f"feature-{i}":{"defaultValue":"é"*200} for i in range(5000)}},ensure_ascii=False)
+    assert len(big)>2**20
+
+    async def sub(request):
+        response=web.StreamResponse(headers={"Content-Type":"text/event-stream"})
+        await response.prepare(request)
+        await response.write(f"event: features\r\ndata: {big}\r\n\r\n".encode())
+        await response.write(b"event: features-updated\n\n")
+        await asyncio.sleep(30)
+        return response
+
+    app=web.Application()
+    app.router.add_get("/sub/sdk-key",sub)
+    runner=web.AppRunner(app,shutdown_timeout=0.1)
+    await runner.setup()
+    site=web.TCPSite(runner,"127.0.0.1",0)
+    await site.start()
+    port=runner.addresses[0][1]
+
+    events=[]
+    got_both=asyncio.Event()
+
+    def on_event(event):
+        events.append(event)
+        if len(events)==2:
+            got_both.set()
+
+    client=make_sse_client(api_host=f"http://127.0.0.1:{port}",on_event=on_event)
+    client.is_running=True
+    stream=asyncio.create_task(client._init_session())
+    try:
+        await asyncio.wait_for(got_both.wait(),timeout=10)
+        assert events==[{"type":"features","data":big},{"type":"features-updated"}]
+    finally:
+        stream.cancel()
+        await asyncio.gather(stream,return_exceptions=True)
+        await runner.cleanup()
 
 @pytest.mark.asyncio
 async def test_process_response_no_event_without_empty_line():

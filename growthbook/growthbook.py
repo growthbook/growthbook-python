@@ -12,7 +12,7 @@ import warnings
 
 from abc import ABC, abstractmethod
 from dataclasses import replace
-from typing import TYPE_CHECKING, Optional, Any, Set, Tuple, List, Dict, Callable, cast
+from typing import TYPE_CHECKING, AsyncIterator, Optional, Any, Set, Tuple, List, Dict, Callable, cast
 
 from typing_extensions import deprecated
 
@@ -255,10 +255,27 @@ class SSEClient:
             # Ensure session is closed on any exit
             await self._close_session()
 
+    @staticmethod
+    async def _iter_lines(content: aiohttp.StreamReader) -> AsyncIterator[bytes]:
+        """Yield the lines of a stream, whatever their length.
+
+        `async for line in content` raises once a line outgrows aiohttp's read
+        buffer (128 KiB, or 512 KiB in newer versions), and a `features` event
+        carries the whole payload on a single `data:` line."""
+        pending = bytearray()
+        async for chunk in content.iter_any():
+            pending += chunk
+            if b"\n" in chunk:
+                *lines, pending = pending.split(b"\n")
+                for line in lines:
+                    yield bytes(line)
+        if pending:
+            yield bytes(pending)
+
     async def _process_response(self, response: aiohttp.ClientResponse) -> None:
         event_data: Dict[str, Any] = {}
         try:
-            async for line in response.content:
+            async for line in self._iter_lines(response.content):
                 # Check for cancellation before processing each line
                 if not self.is_running:
                     logger.debug("SSE processing stopped - is_running is False")
