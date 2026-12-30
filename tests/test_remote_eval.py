@@ -436,15 +436,9 @@ class TestRemoteEvalSyncSSE:
                 def __init__(self, lines):
                     self._lines = lines
 
-                def __aiter__(self):
-                    self._iter = iter(self._lines)
-                    return self
-
-                async def __anext__(self):
-                    try:
-                        return next(self._iter)
-                    except StopIteration:
-                        raise StopAsyncIteration
+                async def iter_any(self):
+                    for line in self._lines:
+                        yield line
 
             def __init__(self, lines):
                 self.content = self._Content(lines)
@@ -488,15 +482,9 @@ class TestRemoteEvalSyncSSE:
                 def __init__(self, lines):
                     self._lines = lines
 
-                def __aiter__(self):
-                    self._iter = iter(self._lines)
-                    return self
-
-                async def __anext__(self):
-                    try:
-                        return next(self._iter)
-                    except StopIteration:
-                        raise StopAsyncIteration
+                async def iter_any(self):
+                    for line in self._lines:
+                        yield line
 
             def __init__(self, lines):
                 self.content = self._Content(lines)
