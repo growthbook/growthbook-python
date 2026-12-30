@@ -65,3 +65,33 @@ async def test_failing_additional_callback_preserves_original_tracking(
 
     assert tracked == [("callback-errors", True, "user")]
     assert f"Error in {callback_name}: additional tracking failed" in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", [None, "additional", "original"])
+async def test_async_callbacks_run_with_tracking_plugin(failing, caplog):
+    """The async client accepts coroutine callbacks; the plugin must not drop them."""
+    calls = []
+
+    async def additional(experiment, result, user_context):
+        calls.append("additional")
+        if failing == "additional":
+            raise RuntimeError("collector down")
+
+    async def original(experiment, result, user_context):
+        calls.append(user_context.attributes["id"])
+        if failing == "original":
+            raise RuntimeError("collector down")
+
+    client = GrowthBookClient(Options(
+        on_experiment_viewed=original,
+        tracking_plugins=[growthbook_tracking_plugin(additional_callback=additional)],
+    ))
+    try:
+        await client.set_features({})
+        await client.run(Experiment(key="exp", variations=[0, 1]), UserContext(attributes={"id": "user"}))
+    finally:
+        await client.close()
+
+    assert sorted(calls) == ["additional", "user"]
+    assert ("collector down" in caplog.text) == bool(failing)
